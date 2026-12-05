@@ -1,0 +1,7 @@
+name = "google-drive-index-generator"
+main = "dist/generator.js"
+compatibility_date = "2024-09-23"
+
+[build]
+command = "node scripts/build.js"
+watch_dir = ["src", "generator"]

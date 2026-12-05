@@ -1,0 +1,12 @@
+{
+  "root": true,
+  "env": { "browser": true, "worker": true, "node": true, "es2022": true },
+  "extends": ["eslint:recommended"],
+  "parserOptions": { "ecmaVersion": "latest", "sourceType": "script" },
+  "globals": { "ENV": "readonly", "DB": "readonly", "TEMPLATE_URL": "readonly" },
+  "ignorePatterns": ["dist/", "node_modules/", ".wrangler/"],
+  "rules": {
+    "no-unused-vars": ["warn", { "args": "none", "caughtErrors": "none" }],
+    "no-empty": ["error", { "allowEmptyCatch": true }]
+  }
+}

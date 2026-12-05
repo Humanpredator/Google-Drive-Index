@@ -1,0 +1,11 @@
+# Copy to .dev.vars for `npm run dev`. .dev.vars is git-ignored; never commit real values.
+GDI_ENV="development"
+CLIENT_ID="your-client-id.apps.googleusercontent.com"
+CLIENT_SECRET="your-client-secret"
+REFRESH_TOKEN="your-refresh-token"
+# Generate with: npm run keys
+CRYPTO_BASE_KEY=""
+HMAC_BASE_KEY=""
+# Optional: turn on the login screen locally (user "admin")
+# ENABLE_LOGIN="true"
+# ADMIN_PASSWORD="choose-a-password"

@@ -1,0 +1,35 @@
+{
+  "name": "@googledrive/index",
+  "version": "3.0.0",
+  "description": "Google Drive Index - a serverless Google Drive directory listing on Cloudflare Workers",
+  "private": true,
+  "main": "dist/worker.js",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:generator": "wrangler dev -c wrangler.generator.toml --port 8788",
+    "dev:pages": "node scripts/build.js && node scripts/serve-docs.js",
+    "build": "node scripts/build.js",
+    "deploy": "wrangler deploy",
+    "keys": "node scripts/keys.js",
+    "lint": "eslint src/ generator/ scripts/",
+    "format": "prettier --write \"src/**/*.{js,css}\" \"scripts/**/*.js\""
+  },
+  "keywords": [
+    "google-drive",
+    "cloudflare-workers",
+    "serverless",
+    "file-index",
+    "directory-listing"
+  ],
+  "author": "Parveen Bhadoo",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "eslint": "^8.57.0",
+    "prettier": "^3.4.2",
+    "wrangler": "^4.80.0"
+  }
+}

@@ -1,0 +1,1334 @@
+// GDI Generator Worker
+// Generates a configured, paste-ready worker.js for Google Drive Index.
+// Build with `npm run build` → dist/generator.js (the worker template is embedded).
+
+const GDI_VERSION = '3.0.0'; // set by the build script
+const WORKER_TEMPLATE = "// Google Drive Index (GDI) v3.0.0\n// A serverless Google Drive directory listing for Cloudflare Workers.\n//\n// The built file (dist/worker.js) is self-contained: the web UI is embedded, so you can\n// paste it straight into the Cloudflare dashboard. Edit the config below, or generate a\n// ready-made file with the generator (generator/worker.js).\n//\n// Values written as env('NAME', fallback) can also come from Worker variables/secrets\n// (Settings → Variables) or, for local development, from the .dev.vars file.\n\n/* eslint-disable no-undef */\nconst env = (name, fallback) => {\n  const v = globalThis[name];\n  return v !== undefined && v !== null && v !== '' ? v : fallback;\n};\nconst envBool = (name, fallback) => {\n  const v = env(name, undefined);\n  return v === undefined ? fallback : v === true || String(v).toLowerCase() === 'true';\n};\n\n// ============================================================================\n// CONFIGURATION\n// ============================================================================\n\nconst environment = 'production'; // 'production' | 'development' (development logs more and shows the debug panel option)\n\n// Service accounts: add one or more key objects ({...}, {...}); a random one is used per isolate.\nconst serviceaccounts = [];\nconst randomserviceaccount = serviceaccounts[Math.floor(Math.random() * serviceaccounts.length)]; // do not edit\n\n// Extra Workers that serve downloads/streams to spread the load, e.g. ['https://dl1.example.workers.dev']\nconst domains_for_dl = [''];\nconst domain_for_dl = domains_for_dl[Math.floor(Math.random() * domains_for_dl.length)]; // do not edit\n\nconst blocked_region = []; // ISO country codes to block, e.g. ['IN', 'US']\nconst blocked_asn = []; // ASN numbers to block, e.g. [16509]\n\nconst authConfig = {\n  \"siteName\": \"Google Drive Index\", // Website name\n  \"client_id\": env('CLIENT_ID', ''), // OAuth client ID from Google Cloud Console\n  \"client_secret\": env('CLIENT_SECRET', ''), // OAuth client secret\n  \"refresh_token\": env('REFRESH_TOKEN', ''), // OAuth refresh token\n  \"service_account\": false, // true to use the service account(s) above instead of OAuth\n  \"service_account_json\": randomserviceaccount, // do not edit\n  \"files_list_page_size\": 100,\n  \"search_result_list_page_size\": 100,\n  \"enable_cors_file_down\": false, // add Access-Control-Allow-Origin: * to downloads\n  \"enable_password_file_verify\": false, // protect folders that contain a \".password\" file\n  \"direct_link_protection\": false, // only allow downloads that come from this site's pages\n  \"disable_anonymous_download\": false, // require a login session for download links too\n  \"file_link_expiry\": 7, // days before a generated download link stops working\n  \"search_all_drives\": true, // search every drive the account can see, not only the current one\n  \"enable_login\": envBool('ENABLE_LOGIN', false), // require users to sign in\n  \"enable_signup\": false, // reserved\n  \"enable_social_login\": false, // allow \"Sign in with Google\" for listed users\n  \"google_client_id_for_login\": \"\", // OAuth client used for \"Sign in with Google\"\n  \"google_client_secret_for_login\": \"\",\n  \"redirect_domain\": \"\", // this site's origin for the Google sign-in redirect, e.g. https://index.example.com\n  \"login_database\": \"Local\", // \"Local\" (users_list below) | \"KV\" | \"D1\"\n  \"login_days\": 7, // days a sign-in lasts\n  \"enable_ip_lock\": false, // download links only work from the IP that requested them\n  \"single_session\": false, // one active session per user (needs the ENV KV binding)\n  \"ip_changed_action\": false, // sign the user out when their IP changes (needs the ENV KV binding)\n  \"cors_domain\": \"*\", // Access-Control-Allow-Origin for API responses\n  \"users_list\": [\n    {\n      \"username\": \"admin\",\n      \"password\": env('ADMIN_PASSWORD', 'change-me')\n    }\n  ],\n  \"roots\": [\n    {\n      \"id\": \"root\",\n      \"type\": \"root\", // \"root\" (My Drive) | \"folder\" | \"shared_drive\"\n      \"name\": \"My Drive\",\n      \"protect_file_link\": false\n    }\n  ]\n};\n\n// Encryption keys (64 hex characters each). Generate with `npm run keys`.\n// If left empty they are derived from your Drive credentials, which is safe but means\n// links change whenever the credentials change.\nconst crypto_base_key = env('CRYPTO_BASE_KEY', '');\nconst hmac_base_key = env('HMAC_BASE_KEY', '');\n\nconst uiConfig = {\n  \"theme\": \"auto\", // \"auto\" | \"dark\" | \"light\"\n  \"accent_color\": \"#6366f1\", // any CSS colour\n  \"version\": \"3.0.0\", // do not edit\n  \"debug_mode\": false, // show a request log panel at the bottom of the page\n  \"logo_image\": false, // true: logo_link_name is an image URL; false: it is text\n  \"logo_height\": \"28px\",\n  \"logo_width\": \"\",\n  \"logo_link_name\": \"\", // logo image URL or text; empty uses siteName\n  \"favicon\": \"\", // favicon URL; empty uses the built-in icon\n  \"default_view\": \"list\", // \"list\" | \"grid\"\n  \"fixed_header\": true, // keep the top bar visible while scrolling\n  \"fixed_footer\": false,\n  \"hide_footer\": false,\n  \"contact_link\": \"\", // adds a Contact button when set\n  \"copyright_year\": new Date().getFullYear(),\n  \"company_name\": \"Google Drive Index\",\n  \"company_link\": \"\",\n  \"credit\": true, // show \"Powered by GDI\" in the footer\n  \"display_size\": true, // show file sizes\n  \"display_time\": true, // show modified dates\n  \"display_download\": true, // show download buttons in lists\n  \"disable_player\": false, // no in-page audio/video players\n  \"disable_video_download\": false, // hide download buttons on video pages\n  \"disable_audio_download\": false, // hide download buttons on audio pages\n  \"allow_selecting_files\": true, // checkboxes to copy many links at once\n  \"second_domain_for_dl\": false, // send downloads through domains_for_dl instead of this domain\n  \"poster\": \"\", // default video poster URL\n  \"audioposter\": \"\", // default audio cover URL\n  \"render_head_md\": true, // show HEAD.md above folder listings\n  \"render_readme_md\": true, // show README.md below folder listings\n  \"downloaddomain\": domain_for_dl, // do not edit\n  \"show_logout_button\": true, // only shown when login is enabled\n  \"show_quota\": false, // show the Drive storage bar\n};\n\nconst player_config = {\n  \"player\": \"artplayer\", // \"artplayer\" | \"plyr\" | \"videojs\" | \"dplayer\" | \"jwplayer\" | \"native\"\n  \"subtitles\": true, // load .srt/.vtt/.ass files named like the video (Movie.en.srt, Movie.French.srt) from the same folder\n  \"remember_position\": true, // resume videos where the visitor stopped (stored in their browser)\n  \"artplayer_version\": \"5.4.0\",\n  \"videojs_version\": \"8.12.0\",\n  \"plyr_io_version\": \"3.7.8\",\n  \"jwplayer_version\": \"8.16.2\"\n};\n\n// ============================================================================\n// INTERNALS — no need to edit below this line\n// ============================================================================\n\nconst GDI_VERSION = '3.0.0';\nconst GDI_ASSETS = {\"hash\":\"ce6216ef76\",\"js\":\"(()=>{\\\"use strict\\\";const E=window.__GDI||{},p=E.ui||{},H=E.player||{},C=E.drives||[],d=(e,t=document)=>t.querySelector(e),D=(e,t=document)=>Array.from(t.querySelectorAll(e)),r=e=>String(e??\\\"\\\").replace(/[&<>\\\"']/g,t=>({\\\"&\\\":\\\"&amp;\\\",\\\"<\\\":\\\"&lt;\\\",\\\">\\\":\\\"&gt;\\\",'\\\"':\\\"&quot;\\\",\\\"'\\\":\\\"&#39;\\\"})[t]),Fe=e=>new Promise(t=>setTimeout(t,e)),re=e=>{try{return decodeURIComponent(e)}catch{return e}},G=(e,t)=>`${e.toLocaleString()} ${t}${e===1?\\\"\\\":\\\"s\\\"}`;function z(e){const t=Number(e);if(!isFinite(t)||t<0||e===void 0||e===null||e===\\\"\\\")return\\\"\\\";const n=[\\\"B\\\",\\\"KB\\\",\\\"MB\\\",\\\"GB\\\",\\\"TB\\\",\\\"PB\\\"];let a=0,i=t;for(;i>=1024&&a<n.length-1;)i/=1024,a++;return(a===0?i:i.toFixed(i<10?2:1))+\\\" \\\"+n[a]}const Ue=new Intl.DateTimeFormat(void 0,{year:\\\"numeric\\\",month:\\\"short\\\",day:\\\"numeric\\\"}),qe=new Intl.DateTimeFormat(void 0,{dateStyle:\\\"medium\\\",timeStyle:\\\"short\\\"}),xe=(e,t)=>{if(!e)return\\\"\\\";const n=new Date(e);return isNaN(n)?\\\"\\\":(t?qe:Ue).format(n)},V=e=>(p.second_domain_for_dl&&p.downloaddomain?p.downloaddomain:location.origin)+e,ce=e=>location.origin+e;function S(e){return S.cache=S.cache||{},S.cache[e]||(S.cache[e]=new Promise((t,n)=>{const a=document.createElement(\\\"script\\\");a.src=e,a.async=!0,a.onload=t,a.onerror=()=>n(new Error(\\\"Failed to load \\\"+e)),document.head.appendChild(a)}))}function le(e){if(d(`link[href=\\\"${e}\\\"]`))return;const t=document.createElement(\\\"link\\\");t.rel=\\\"stylesheet\\\",t.href=e,document.head.appendChild(t)}async function de(e,t=\\\"Link copied\\\"){try{await navigator.clipboard.writeText(e)}catch{const a=document.createElement(\\\"textarea\\\");a.value=e,a.style.position=\\\"fixed\\\",a.style.opacity=\\\"0\\\",document.body.appendChild(a),a.select(),document.execCommand(\\\"copy\\\"),a.remove()}ue(t)}const K='<path d=\\\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\\\"/><path d=\\\"M14 2v4a2 2 0 0 0 2 2h4\\\"/>',Te={folder:'<path d=\\\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\\\"/>',file:K,text:K+'<path d=\\\"M16 13H8M16 17H8M10 9H8\\\"/>',sheet:K+'<path d=\\\"M8 13h8M8 17h8M12 11v8\\\"/>',slides:K+'<rect x=\\\"8\\\" y=\\\"12\\\" width=\\\"8\\\" height=\\\"6\\\" rx=\\\"1\\\"/>',pdf:K+'<path d=\\\"M9 15h1.5a1.5 1.5 0 0 0 0-3H9v6M15 12v6M15 12h2\\\"/>',image:'<rect width=\\\"18\\\" height=\\\"18\\\" x=\\\"3\\\" y=\\\"3\\\" rx=\\\"2\\\"/><circle cx=\\\"9\\\" cy=\\\"9\\\" r=\\\"2\\\"/><path d=\\\"m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21\\\"/>',video:'<path d=\\\"m22 8-6 4 6 4V8Z\\\"/><rect width=\\\"14\\\" height=\\\"12\\\" x=\\\"2\\\" y=\\\"6\\\" rx=\\\"2\\\"/>',audio:'<path d=\\\"M9 18V5l12-2v13\\\"/><circle cx=\\\"6\\\" cy=\\\"18\\\" r=\\\"3\\\"/><circle cx=\\\"18\\\" cy=\\\"16\\\" r=\\\"3\\\"/>',archive:'<rect width=\\\"20\\\" height=\\\"5\\\" x=\\\"2\\\" y=\\\"3\\\" rx=\\\"1\\\"/><path d=\\\"M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4\\\"/>',code:'<path d=\\\"m16 18 6-6-6-6M8 6l-6 6 6 6\\\"/>',drive:'<path d=\\\"M22 12H2\\\"/><path d=\\\"M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z\\\"/><path d=\\\"M6 16h.01M10 16h.01\\\"/>',search:'<circle cx=\\\"11\\\" cy=\\\"11\\\" r=\\\"8\\\"/><path d=\\\"m21 21-4.3-4.3\\\"/>',download:'<path d=\\\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\\\"/><path d=\\\"m7 10 5 5 5-5M12 15V3\\\"/>',link:'<path d=\\\"M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71\\\"/><path d=\\\"M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71\\\"/>',right:'<path d=\\\"m9 18 6-6-6-6\\\"/>',left:'<path d=\\\"m15 18-6-6 6-6\\\"/>',down:'<path d=\\\"m6 9 6 6 6-6\\\"/>',sun:'<circle cx=\\\"12\\\" cy=\\\"12\\\" r=\\\"4\\\"/><path d=\\\"M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41\\\"/>',moon:'<path d=\\\"M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z\\\"/>',auto:'<rect width=\\\"20\\\" height=\\\"14\\\" x=\\\"2\\\" y=\\\"3\\\" rx=\\\"2\\\"/><path d=\\\"M8 21h8M12 17v4\\\"/>',grid:'<rect width=\\\"7\\\" height=\\\"7\\\" x=\\\"3\\\" y=\\\"3\\\" rx=\\\"1.5\\\"/><rect width=\\\"7\\\" height=\\\"7\\\" x=\\\"14\\\" y=\\\"3\\\" rx=\\\"1.5\\\"/><rect width=\\\"7\\\" height=\\\"7\\\" x=\\\"14\\\" y=\\\"14\\\" rx=\\\"1.5\\\"/><rect width=\\\"7\\\" height=\\\"7\\\" x=\\\"3\\\" y=\\\"14\\\" rx=\\\"1.5\\\"/>',list:'<path d=\\\"M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01\\\"/>',logout:'<path d=\\\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\\\"/><path d=\\\"m16 17 5-5-5-5M21 12H9\\\"/>',x:'<path d=\\\"M18 6 6 18M6 6l12 12\\\"/>',check:'<path d=\\\"M20 6 9 17l-5-5\\\"/>',copy:'<rect width=\\\"14\\\" height=\\\"14\\\" x=\\\"8\\\" y=\\\"8\\\" rx=\\\"2\\\"/><path d=\\\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\\\"/>',external:'<path d=\\\"M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6\\\"/>',home:'<path d=\\\"m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\\\"/><path d=\\\"M9 22V12h6v10\\\"/>',alert:'<circle cx=\\\"12\\\" cy=\\\"12\\\" r=\\\"10\\\"/><path d=\\\"M12 8v4M12 16h.01\\\"/>',lock:'<rect width=\\\"18\\\" height=\\\"11\\\" x=\\\"3\\\" y=\\\"11\\\" rx=\\\"2\\\"/><path d=\\\"M7 11V7a5 5 0 0 1 10 0v4\\\"/>',sort:'<path d=\\\"m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16\\\"/>',mail:'<rect width=\\\"20\\\" height=\\\"16\\\" x=\\\"2\\\" y=\\\"4\\\" rx=\\\"2\\\"/><path d=\\\"m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7\\\"/>',more:'<circle cx=\\\"12\\\" cy=\\\"12\\\" r=\\\"1\\\"/><circle cx=\\\"19\\\" cy=\\\"12\\\" r=\\\"1\\\"/><circle cx=\\\"5\\\" cy=\\\"12\\\" r=\\\"1\\\"/>',play:'<path d=\\\"M6 3l14 9-14 9V3z\\\"/>',pause:'<path d=\\\"M6 4h4v16H6zM14 4h4v16h-4z\\\"/>',bug:'<path d=\\\"M8 2l1.88 1.88M14.12 3.88 16 2M9 7.13v-1a3 3 0 1 1 6 0v1\\\"/><path d=\\\"M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6M12 20v-9M6.53 9C4.6 8.8 3 7.1 3 5M6 13H2M3 21c0-2.1 1.7-3.9 3.8-4M20.97 5c0 2.1-1.6 3.8-3.5 4M22 13h-4M17.2 17c2.1.1 3.8 1.9 3.8 4\\\"/>'},u=(e,t=\\\"\\\")=>`<svg class=\\\"i ${t}\\\" viewBox=\\\"0 0 24 24\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" stroke-width=\\\"2\\\" stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" aria-hidden=\\\"true\\\">${Te[e]||Te.file}</svg>`,I=\\\"application/vnd.google-apps.folder\\\",_e={video:[\\\"mp4\\\",\\\"webm\\\",\\\"mkv\\\",\\\"mov\\\",\\\"m4v\\\",\\\"avi\\\",\\\"wmv\\\",\\\"flv\\\",\\\"mpg\\\",\\\"mpeg\\\",\\\"ts\\\",\\\"3gp\\\",\\\"asf\\\",\\\"rm\\\",\\\"rmvb\\\",\\\"m3u8\\\"],audio:[\\\"mp3\\\",\\\"flac\\\",\\\"wav\\\",\\\"ogg\\\",\\\"oga\\\",\\\"opus\\\",\\\"m4a\\\",\\\"aac\\\",\\\"wma\\\",\\\"alac\\\"],image:[\\\"jpg\\\",\\\"jpeg\\\",\\\"png\\\",\\\"gif\\\",\\\"webp\\\",\\\"avif\\\",\\\"bmp\\\",\\\"svg\\\",\\\"ico\\\",\\\"tif\\\",\\\"tiff\\\",\\\"heic\\\"],archive:[\\\"zip\\\",\\\"rar\\\",\\\"7z\\\",\\\"tar\\\",\\\"gz\\\",\\\"bz2\\\",\\\"xz\\\",\\\"iso\\\"],code:[\\\"txt\\\",\\\"md\\\",\\\"markdown\\\",\\\"json\\\",\\\"js\\\",\\\"mjs\\\",\\\"ts\\\",\\\"tsx\\\",\\\"jsx\\\",\\\"css\\\",\\\"scss\\\",\\\"html\\\",\\\"htm\\\",\\\"xml\\\",\\\"yml\\\",\\\"yaml\\\",\\\"toml\\\",\\\"ini\\\",\\\"cfg\\\",\\\"conf\\\",\\\"log\\\",\\\"csv\\\",\\\"tsv\\\",\\\"srt\\\",\\\"vtt\\\",\\\"ass\\\",\\\"nfo\\\",\\\"sh\\\",\\\"bat\\\",\\\"ps1\\\",\\\"py\\\",\\\"rb\\\",\\\"php\\\",\\\"go\\\",\\\"rs\\\",\\\"java\\\",\\\"kt\\\",\\\"c\\\",\\\"h\\\",\\\"cpp\\\",\\\"hpp\\\",\\\"cs\\\",\\\"swift\\\",\\\"sql\\\",\\\"lua\\\",\\\"r\\\",\\\"dart\\\",\\\"env\\\",\\\"gitignore\\\"],sheet:[\\\"xls\\\",\\\"xlsx\\\",\\\"ods\\\"],slides:[\\\"ppt\\\",\\\"pptx\\\",\\\"odp\\\"],text:[\\\"doc\\\",\\\"docx\\\",\\\"odt\\\",\\\"rtf\\\",\\\"epub\\\"]},ee={\\\"application/vnd.google-apps.document\\\":{name:\\\"Google Doc\\\",icon:\\\"text\\\",formats:[\\\"pdf\\\",\\\"docx\\\",\\\"txt\\\"]},\\\"application/vnd.google-apps.spreadsheet\\\":{name:\\\"Google Sheet\\\",icon:\\\"sheet\\\",formats:[\\\"pdf\\\",\\\"xlsx\\\",\\\"csv\\\"]},\\\"application/vnd.google-apps.presentation\\\":{name:\\\"Google Slides\\\",icon:\\\"slides\\\",formats:[\\\"pdf\\\",\\\"pptx\\\"]},\\\"application/vnd.google-apps.drawing\\\":{name:\\\"Google Drawing\\\",icon:\\\"image\\\",formats:[\\\"png\\\",\\\"pdf\\\"]}};function N(e){return(e.fileExtension||(e.name.includes(\\\".\\\")?e.name.split(\\\".\\\").pop():\\\"\\\")).toLowerCase()}function te(e){if(e.mimeType===I)return\\\"folder\\\";if(ee[e.mimeType])return\\\"gdoc\\\";const t=N(e),n=e.mimeType||\\\"\\\";if(t===\\\"pdf\\\"||n===\\\"application/pdf\\\")return\\\"pdf\\\";for(const a of[\\\"video\\\",\\\"audio\\\",\\\"image\\\"])if(_e[a].includes(t)||n.startsWith(a+\\\"/\\\"))return a;for(const a of[\\\"archive\\\",\\\"code\\\",\\\"sheet\\\",\\\"slides\\\",\\\"text\\\"])if(_e[a].includes(t))return a;return n.startsWith(\\\"text/\\\")?\\\"code\\\":\\\"file\\\"}function pe(e){const t=te(e);return t===\\\"gdoc\\\"?u(ee[e.mimeType].icon,\\\"t-gdoc\\\"):u(t===\\\"file\\\"?\\\"file\\\":t,\\\"t-\\\"+t)}async function B(e,t={},n=3){let a;for(let i=0;i<n;i++)try{const c=await fetch(e,{method:\\\"POST\\\",headers:{\\\"Content-Type\\\":\\\"application/json\\\"},body:JSON.stringify(t)}),s=await c.json().catch(()=>null);if(c.status===401&&E.login)return location.href=\\\"/login?error=\\\"+encodeURIComponent(s?.error?.message||\\\"Please sign in\\\"),new Promise(()=>{});if(!c.ok)throw new Error(s?.error?.message||s?.message||`Request failed (${c.status})`);if(!s)throw new Error(\\\"Empty response\\\");return s}catch(c){if(a=c,/not found|invalid/i.test(c.message))break;i<n-1&&await Fe(700*(i+1))}throw a}const me=new Map;function ue(e,t=\\\"ok\\\"){let n=d(\\\"#toasts\\\");n||(n=document.createElement(\\\"div\\\"),n.id=\\\"toasts\\\",document.body.appendChild(n));const a=document.createElement(\\\"div\\\");a.className=\\\"toast \\\"+t,a.innerHTML=u(t===\\\"error\\\"?\\\"alert\\\":\\\"check\\\")+`<span>${r(e)}</span>`,n.appendChild(a),setTimeout(()=>{a.classList.add(\\\"out\\\"),setTimeout(()=>a.remove(),250)},2600)}const M={get theme(){return localStorage.getItem(\\\"gdi-theme\\\")||\\\"auto\\\"},set theme(e){localStorage.setItem(\\\"gdi-theme\\\",e)},get view(){return localStorage.getItem(\\\"gdi-view\\\")||(p.default_view===\\\"grid\\\"?\\\"grid\\\":\\\"list\\\")},set view(e){localStorage.setItem(\\\"gdi-view\\\",e)},get sort(){try{return JSON.parse(localStorage.getItem(\\\"gdi-sort\\\"))||{by:\\\"name\\\",dir:1}}catch{return{by:\\\"name\\\",dir:1}}},set sort(e){localStorage.setItem(\\\"gdi-sort\\\",JSON.stringify(e))}};function he(){let e=M.theme;if([\\\"auto\\\",\\\"light\\\",\\\"dark\\\"].includes(e)||(e=\\\"auto\\\"),e===\\\"auto\\\"){const n=String(p.theme||\\\"auto\\\").toLowerCase();n===\\\"auto\\\"?e=matchMedia(\\\"(prefers-color-scheme: dark)\\\").matches?\\\"dark\\\":\\\"light\\\":e=[\\\"dark\\\",\\\"darkly\\\",\\\"cyborg\\\",\\\"slate\\\",\\\"solar\\\",\\\"superhero\\\",\\\"vapor\\\",\\\"quartz\\\"].includes(n)?\\\"dark\\\":\\\"light\\\"}document.documentElement.dataset.theme=e;const t=d(\\\"#theme-btn\\\");t&&(t.innerHTML=u(M.theme===\\\"auto\\\"?\\\"auto\\\":M.theme===\\\"dark\\\"?\\\"moon\\\":\\\"sun\\\"),t.title=\\\"Theme: \\\"+M.theme)}matchMedia(\\\"(prefers-color-scheme: dark)\\\").addEventListener?.(\\\"change\\\",he);function Ee(){const e=location.pathname,t=new URLSearchParams(location.search);if(e===\\\"/fallback\\\")return{page:t.has(\\\"a\\\")?\\\"file\\\":\\\"list\\\",fallback:!0,id:t.get(\\\"id\\\")||\\\"\\\",drive:0};let n=e.match(/^\\\\/(\\\\d+):search$/);return n?{page:\\\"search\\\",drive:+n[1],q:t.get(\\\"q\\\")||\\\"\\\"}:(n=e.match(/^\\\\/(\\\\d+):(\\\\/.*)$/),n?{page:n[2].endsWith(\\\"/\\\")?\\\"list\\\":\\\"file\\\",drive:+n[1],path:n[2]}:{page:\\\"home\\\",drive:0})}let b=0,T=Ee();function j(e,t=!1){e===location.pathname+location.search&&!t||(history[t?\\\"replaceState\\\":\\\"pushState\\\"]({y:0},\\\"\\\",e),Z(),window.scrollTo(0,0))}document.addEventListener(\\\"click\\\",e=>{const t=e.target.closest(\\\"a[href]\\\");if(!t||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||t.target||t.hasAttribute(\\\"download\\\")||t.dataset.native!==void 0)return;const n=new URL(t.href,location.href);n.origin===location.origin&&/^\\\\/(\\\\d+:|fallback$|$)/.test(n.pathname)&&(e.preventDefault(),j(n.pathname+n.search))}),window.addEventListener(\\\"popstate\\\",()=>Z());function Ve(){return p.logo_image&&p.logo_link_name?`<img src=\\\"${r(p.logo_link_name)}\\\" alt=\\\"${r(E.siteName)}\\\" style=\\\"${p.logo_height?`height:${r(p.logo_height)};`:\\\"height:28px;\\\"}${p.logo_width?`width:${r(p.logo_width)};`:\\\"\\\"}\\\">`:`<span class=\\\"brand-mark\\\"></span><span class=\\\"brand-name\\\">${r(p.logo_link_name||E.siteName)}</span>`}function Be(){document.body.classList.toggle(\\\"fixed-header\\\",p.fixed_header!==!1),document.body.classList.toggle(\\\"fixed-footer\\\",!!p.fixed_footer),lt.innerHTML=`\\n<header class=\\\"topbar\\\">\\n  <div class=\\\"topbar-inner\\\">\\n    <a class=\\\"brand\\\" href=\\\"/\\\">${Ve()}</a>\\n    ${C.length>1?`<div class=\\\"menu\\\" id=\\\"drive-menu\\\">\\n      <button class=\\\"btn btn-ghost drive-btn\\\" data-menu>${u(\\\"drive\\\")}<span class=\\\"drive-name\\\"></span>${u(\\\"down\\\",\\\"sm\\\")}</button>\\n      <div class=\\\"menu-pop\\\">${C.map((e,t)=>`<a class=\\\"menu-item\\\" data-drive=\\\"${t}\\\" href=\\\"/${t}:/\\\">${u(\\\"drive\\\")}<span>${r(e)}</span></a>`).join(\\\"\\\")}</div>\\n    </div>`:\\\"\\\"}\\n    <form class=\\\"search\\\" id=\\\"search-form\\\" role=\\\"search\\\">\\n      ${u(\\\"search\\\")}\\n      <input id=\\\"search-input\\\" type=\\\"search\\\" name=\\\"q\\\" placeholder=\\\"Search files\\\" autocomplete=\\\"off\\\" aria-label=\\\"Search\\\">\\n      <kbd>/</kbd>\\n    </form>\\n    <div class=\\\"top-actions\\\">\\n      ${p.contact_link?`<a class=\\\"btn btn-ghost btn-icon\\\" href=\\\"${r(p.contact_link)}\\\" target=\\\"_blank\\\" rel=\\\"noopener\\\" title=\\\"Contact\\\">${u(\\\"mail\\\")}</a>`:\\\"\\\"}\\n      <button class=\\\"btn btn-ghost btn-icon\\\" id=\\\"theme-btn\\\" type=\\\"button\\\"></button>\\n      ${E.login&&p.show_logout_button!==!1?`<a class=\\\"btn btn-ghost btn-icon\\\" href=\\\"/logout\\\" data-native title=\\\"Sign out\\\">${u(\\\"logout\\\")}</a>`:\\\"\\\"}\\n    </div>\\n  </div>\\n  <div class=\\\"progress\\\" id=\\\"progress\\\"></div>\\n</header>\\n<main id=\\\"content\\\" class=\\\"container\\\"></main>\\n${p.show_quota?'<div class=\\\"container\\\"><div class=\\\"quota\\\" id=\\\"quota\\\" hidden><div class=\\\"quota-text\\\"></div><div class=\\\"quota-bar\\\"><span></span></div></div></div>':\\\"\\\"}\\n<footer class=\\\"footer\\\"${p.hide_footer?\\\" hidden\\\":\\\"\\\"}>\\n  <div class=\\\"container footer-inner\\\">\\n    <span>\\\\xA9 ${r(p.copyright_year||new Date().getFullYear())} ${p.company_link?`<a href=\\\"${r(p.company_link)}\\\" target=\\\"_blank\\\" rel=\\\"noopener\\\">${r(p.company_name||E.siteName)}</a>`:r(p.company_name||E.siteName)}</span>\\n    ${p.credit?'<span class=\\\"muted\\\">Powered by <a href=\\\"https://gitlab.com/GoogleDriveIndex/Google-Drive-Index\\\" target=\\\"_blank\\\" rel=\\\"noopener\\\">Google Drive Index</a></span>':\\\"\\\"}\\n  </div>\\n</footer>\\n<div class=\\\"selbar\\\" id=\\\"selbar\\\" hidden>\\n  <span id=\\\"sel-count\\\"></span>\\n  <button class=\\\"btn btn-sm\\\" id=\\\"sel-copy\\\">${u(\\\"copy\\\")}Copy links</button>\\n  <button class=\\\"btn btn-sm btn-ghost btn-icon\\\" id=\\\"sel-clear\\\" title=\\\"Clear selection\\\">${u(\\\"x\\\")}</button>\\n</div>`,d(\\\"#theme-btn\\\").addEventListener(\\\"click\\\",()=>{M.theme={auto:\\\"light\\\",light:\\\"dark\\\",dark:\\\"auto\\\"}[M.theme]||\\\"auto\\\",he(),ue(\\\"Theme: \\\"+M.theme)}),he(),d(\\\"#search-form\\\").addEventListener(\\\"submit\\\",e=>{e.preventDefault();const t=d(\\\"#search-input\\\").value.trim();t&&j(`/${T.drive||0}:search?q=${encodeURIComponent(t)}`)}),document.addEventListener(\\\"click\\\",e=>{const t=e.target.closest(\\\"[data-menu]\\\");D(\\\".menu.open\\\").forEach(n=>{(!t||n!==t.parentElement)&&n.classList.remove(\\\"open\\\")}),t&&(e.preventDefault(),t.parentElement.classList.toggle(\\\"open\\\"))}),document.addEventListener(\\\"keydown\\\",e=>{const t=/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);e.key===\\\"/\\\"&&!t&&(e.preventDefault(),d(\\\"#search-input\\\").focus()),e.key===\\\"Escape\\\"&&(D(\\\".menu.open\\\").forEach(n=>n.classList.remove(\\\"open\\\")),t&&document.activeElement.blur(),fe())}),d(\\\"#sel-copy\\\").addEventListener(\\\"click\\\",()=>{const e=Array.from(P.values());e.length&&de(e.join(`\\n`),G(e.length,\\\"link\\\")+\\\" copied\\\")}),d(\\\"#sel-clear\\\").addEventListener(\\\"click\\\",fe),p.show_quota&&Ge(),p.debug_mode&&X.mount()}function Ae(){const e=d(\\\".drive-name\\\");e&&(e.textContent=C[T.drive]||C[0]||\\\"\\\"),D(\\\"#drive-menu .menu-item\\\").forEach(n=>n.classList.toggle(\\\"active\\\",+n.dataset.drive===T.drive&&T.page!==\\\"home\\\"));const t=d(\\\"#search-input\\\");t&&(t.value=T.page===\\\"search\\\"?T.q:\\\"\\\"),d(\\\"#drive-menu\\\")?.toggleAttribute(\\\"hidden\\\",T.page===\\\"home\\\")}function R(e){const t=d(\\\"#progress\\\");t&&t.classList.toggle(\\\"on\\\",e)}async function Ge(){try{const n=(await(await fetch(`/${T.drive||0}:quota`)).json()).storageQuota;if(!n)return;const a=+n.usage||0,i=+n.limit||0,c=i?Math.min(100,a/i*100):0,s=d(\\\"#quota\\\");d(\\\".quota-text\\\",s).textContent=i?`${z(a)} of ${z(i)} used (${c.toFixed(1)}%)`:`${z(a)} used`,d(\\\".quota-bar span\\\",s).style.width=c+\\\"%\\\",s.classList.toggle(\\\"warn\\\",c>90),s.hidden=!1}catch{}}const P=new Map;function ne(){const e=d(\\\"#selbar\\\");if(!e)return;e.hidden=P.size===0,d(\\\"#sel-count\\\").textContent=G(P.size,\\\"file\\\")+\\\" selected\\\";const t=d(\\\"#select-all\\\");if(t){const n=D(\\\".row-check\\\");t.checked=n.length>0&&n.every(a=>a.checked),t.indeterminate=!t.checked&&n.some(a=>a.checked)}}function fe(){P.clear(),D(\\\".row-check\\\").forEach(e=>{e.checked=!1,e.closest(\\\".item\\\")?.classList.remove(\\\"selected\\\")}),ne()}function ge(e){return`<nav class=\\\"crumbs\\\" aria-label=\\\"Breadcrumb\\\">${e.map((t,n)=>{const a=n===e.length-1,i=`${t.icon?u(t.icon,\\\"sm\\\"):\\\"\\\"}<span>${r(t.label)}</span>`;return(n?u(\\\"right\\\",\\\"sep\\\"):\\\"\\\")+(a||!t.href?`<span class=\\\"crumb current\\\" title=\\\"${r(t.label)}\\\">${i}</span>`:`<a class=\\\"crumb\\\" href=\\\"${r(t.href)}\\\" title=\\\"${r(t.label)}\\\">${i}</a>`)}).join(\\\"\\\")}</nav>`}function Se(e,t,n){const a=[{label:C[e]||\\\"Drive\\\",href:`/${e}:/`,icon:\\\"drive\\\"}],i=t.split(\\\"/\\\").filter(Boolean);let c=`/${e}:/`;return i.forEach((s,f)=>{const w=f===i.length-1;c+=s+(w&&n?\\\"\\\":\\\"/\\\"),a.push({label:re(s),href:c})}),C.length>1&&a.unshift({label:\\\"Home\\\",href:\\\"/\\\",icon:\\\"home\\\"}),ge(a)}const O=(e,t,n=\\\"\\\",a=\\\"\\\")=>`<div class=\\\"empty\\\">${u(e)}<h3>${r(t)}</h3>${n?`<p>${r(n)}</p>`:\\\"\\\"}${a}</div>`,W=e=>O(\\\"alert\\\",\\\"Something went wrong\\\",String(e?.message||e),'<button class=\\\"btn\\\" onclick=\\\"location.reload()\\\">Try again</button>'),ve=e=>`<div class=\\\"skeleton\\\">${'<div class=\\\"sk-row\\\"><span></span><span></span><span></span></div>'.repeat(e)}</div>`;function F(e){document.title=e?`${e} \\\\xB7 ${E.siteName}`:E.siteName}const A=()=>d(\\\"#content\\\");function Ce(){if(C.length===1)return j(\\\"/0:/\\\",!0);F(\\\"\\\"),A().innerHTML=`\\n<section class=\\\"hero\\\">\\n  <h1>${r(E.siteName)}</h1>\\n  <p class=\\\"muted\\\">${G(C.length,\\\"drive\\\")} available</p>\\n</section>\\n<div class=\\\"drive-grid\\\">${C.map((e,t)=>`\\n  <a class=\\\"drive-card\\\" href=\\\"/${t}:/\\\">\\n    <span class=\\\"drive-card-icon\\\">${u(\\\"drive\\\")}</span>\\n    <span class=\\\"drive-card-name\\\">${r(e)}</span>\\n    ${u(\\\"right\\\",\\\"chev\\\")}\\n  </a>`).join(\\\"\\\")}\\n</div>`}function we(e){const t=M.view,n=M.sort;return`\\n${e}\\n<div id=\\\"head-md\\\" class=\\\"markdown card\\\" hidden></div>\\n<div class=\\\"toolbar\\\">\\n  <div class=\\\"filter\\\">${u(\\\"search\\\",\\\"sm\\\")}<input id=\\\"filter\\\" type=\\\"search\\\" placeholder=\\\"Filter this folder\\\" autocomplete=\\\"off\\\"></div>\\n  <div class=\\\"toolbar-right\\\">\\n    <span class=\\\"muted count\\\" id=\\\"count\\\"></span>\\n    <label class=\\\"select\\\" title=\\\"Sort\\\">${u(\\\"sort\\\",\\\"sm\\\")}\\n      <select id=\\\"sort\\\">\\n        ${[[\\\"name\\\",1,\\\"Name A\\\\u2013Z\\\"],[\\\"name\\\",-1,\\\"Name Z\\\\u2013A\\\"],[\\\"date\\\",-1,\\\"Newest\\\"],[\\\"date\\\",1,\\\"Oldest\\\"],[\\\"size\\\",-1,\\\"Largest\\\"],[\\\"size\\\",1,\\\"Smallest\\\"]].map(([a,i,c])=>`<option value=\\\"${a}:${i}\\\"${n.by===a&&n.dir===i?\\\" selected\\\":\\\"\\\"}>${c}</option>`).join(\\\"\\\")}\\n      </select>\\n    </label>\\n    <div class=\\\"segmented\\\" role=\\\"group\\\" aria-label=\\\"View\\\">\\n      <button class=\\\"btn btn-ghost btn-icon${t===\\\"list\\\"?\\\" active\\\":\\\"\\\"}\\\" data-view=\\\"list\\\" title=\\\"List view\\\">${u(\\\"list\\\")}</button>\\n      <button class=\\\"btn btn-ghost btn-icon${t===\\\"grid\\\"?\\\" active\\\":\\\"\\\"}\\\" data-view=\\\"grid\\\" title=\\\"Grid view\\\">${u(\\\"grid\\\")}</button>\\n    </div>\\n  </div>\\n</div>\\n<div class=\\\"card listing ${t}\\\" id=\\\"listing\\\">\\n  ${t===\\\"list\\\"?`<div class=\\\"list-head\\\">\\n    ${p.allow_selecting_files?'<input type=\\\"checkbox\\\" id=\\\"select-all\\\" class=\\\"check\\\" aria-label=\\\"Select all\\\">':\\\"<span></span>\\\"}\\n    <span>Name</span><span class=\\\"col-size\\\">${p.display_size?\\\"Size\\\":\\\"\\\"}</span><span class=\\\"col-date\\\">${p.display_time?\\\"Modified\\\":\\\"\\\"}</span><span></span>\\n  </div>`:\\\"\\\"}\\n  <div id=\\\"items\\\">${ve(8)}</div>\\n  <div id=\\\"sentinel\\\"></div>\\n</div>\\n<div id=\\\"readme-md\\\" class=\\\"markdown card\\\" hidden></div>`}function ye(e){const t=b,n=e.cached||{items:[],next:null,index:0,done:!1};let a=!1,i=\\\"\\\";const c=d(\\\"#items\\\"),s=d(\\\"#listing\\\");function f(){const{by:o,dir:l}=M.sort,v=n.items.filter(h=>!i||h.name.toLowerCase().includes(i)),_=v.filter(h=>h.mimeType===I),x=v.filter(h=>h.mimeType!==I),k=(h,L)=>o===\\\"size\\\"?l*((+h.size||0)-(+L.size||0)):o===\\\"date\\\"?l*(new Date(h.modifiedTime||0)-new Date(L.modifiedTime||0)):l*h.name.localeCompare(L.name,void 0,{numeric:!0,sensitivity:\\\"base\\\"});return _.sort(o===\\\"size\\\"?(h,L)=>h.name.localeCompare(L.name,void 0,{numeric:!0}):k),x.sort(k),_.concat(x)}function w(o,l){const v=o.mimeType===I,_=e.hrefFor(o),x=o.link?V(o.link):\\\"\\\",k=ee[o.mimeType],h=p.allow_selecting_files&&!v&&x,L=h&&P.has(x),U=!v&&p.display_size?z(o.size):\\\"\\\",q=p.display_time?xe(o.modifiedTime):\\\"\\\",Ne=v?\\\"\\\":`\\n        <button class=\\\"btn btn-ghost btn-icon act\\\" data-act=\\\"copy\\\" title=\\\"Copy link\\\">${u(\\\"link\\\")}</button>\\n        ${p.display_download?k?`<a class=\\\"btn btn-ghost btn-icon act\\\" href=\\\"${r(x)}&fmt=${k.formats[0]}\\\" title=\\\"Export as ${k.formats[0].toUpperCase()}\\\" download>${u(\\\"download\\\")}</a>`:`<a class=\\\"btn btn-ghost btn-icon act\\\" href=\\\"${r(x)}\\\" title=\\\"Download\\\" download>${u(\\\"download\\\")}</a>`:\\\"\\\"}`,Me=_?`href=\\\"${r(_)}\\\"`:'href=\\\"#\\\" data-open=\\\"1\\\"',Re=h?`<input type=\\\"checkbox\\\" class=\\\"check row-check\\\" data-link=\\\"${r(x)}\\\"${L?\\\" checked\\\":\\\"\\\"} aria-label=\\\"Select ${r(o.name)}\\\">`:'<span class=\\\"check-gap\\\"></span>';if(M.view===\\\"grid\\\"){const oe=te(o),Oe=o.hasThumbnail&&o.link&&(oe===\\\"image\\\"||oe===\\\"video\\\")?`<img loading=\\\"lazy\\\" decoding=\\\"async\\\" src=\\\"${r(ce(o.link))}&thumb=1\\\" alt=\\\"\\\" onerror=\\\"this.remove()\\\">`:\\\"\\\";return`<div class=\\\"item tile${v?\\\" folder\\\":\\\"\\\"}${L?\\\" selected\\\":\\\"\\\"}\\\" data-idx=\\\"${l}\\\">\\n  <a class=\\\"tile-media t-${oe}\\\" ${Me}>${pe(o)}${Oe}${oe===\\\"video\\\"&&Oe?`<span class=\\\"tile-play\\\">${u(\\\"play\\\")}</span>`:\\\"\\\"}</a>\\n  <div class=\\\"tile-body\\\">\\n    ${h?Re:\\\"\\\"}\\n    <a class=\\\"tile-name\\\" ${Me} title=\\\"${r(o.name)}\\\">${r(o.name)}</a>\\n    <div class=\\\"tile-meta\\\">${r([U,q].filter(Boolean).join(\\\" \\\\xB7 \\\"))}</div>\\n  </div>\\n  <div class=\\\"tile-acts\\\">${Ne}</div>\\n</div>`}return`<div class=\\\"item row${L?\\\" selected\\\":\\\"\\\"}\\\" data-idx=\\\"${l}\\\">\\n  ${Re}\\n  <a class=\\\"row-name\\\" ${Me} title=\\\"${r(o.name)}\\\">${pe(o)}<span>${r(o.name)}</span></a>\\n  <span class=\\\"col-size muted\\\">${r(U)}</span>\\n  <span class=\\\"col-date muted\\\">${r(q)}</span>\\n  <span class=\\\"row-acts\\\">${Ne}</span>\\n</div>`}let g=[];function $(){if(t!==b)return;g=f(),!n.items.length&&n.done?c.innerHTML=e.emptyHtml||O(\\\"folder\\\",\\\"This folder is empty\\\"):!g.length&&i?c.innerHTML=O(\\\"search\\\",\\\"No matches\\\",`Nothing here matches \\\\u201C${i}\\\\u201D.`):c.innerHTML=g.map(w).join(\\\"\\\")+(n.done?\\\"\\\":ve(2));const o=n.items.filter(x=>x.mimeType===I).length,l=n.items.length-o,v=n.items.reduce((x,k)=>x+(+k.size||0),0),_=[];o&&_.push(G(o,\\\"folder\\\")),l&&_.push(G(l,\\\"file\\\")),p.display_size&&v&&_.push(z(v)),d(\\\"#count\\\").textContent=_.join(\\\" \\\\xB7 \\\")+(n.done?\\\"\\\":\\\" \\\\u2026\\\"),ne()}async function m(){if(!(a||n.done||t!==b)){a=!0,R(!0);try{const o=await e.fetchPage(n.next,n.index);if(t!==b)return;if(o?.error?.code===401){e.onPassword?.();return}const l=o?.data?.files||[];n.items.push(...l),n.next=o.nextPageToken||null,n.index=(o.curPageIndex||0)+1,n.done=!n.next,e.cacheKey&&me.set(e.cacheKey,{...n,items:n.items.slice(),t:Date.now()}),$(),n.done&&e.onDone?.(n.items)}catch(o){if(t!==b)return;n.items.length?ue(o.message,\\\"error\\\"):c.innerHTML=W(o),n.done=!0}finally{a=!1,R(!1)}!n.done&&t===b&&y(d(\\\"#sentinel\\\"))&&m()}}function y(o){return o?o.getBoundingClientRect().top<innerHeight+600:!1}const Y=new IntersectionObserver(o=>{o.some(l=>l.isIntersecting)&&m()},{rootMargin:\\\"600px\\\"});Y.observe(d(\\\"#sentinel\\\"));const Q=()=>{t!==b&&Y.disconnect()};window.addEventListener(\\\"popstate\\\",Q,{once:!0}),d(\\\"#filter\\\").addEventListener(\\\"input\\\",o=>{i=o.target.value.trim().toLowerCase(),$()}),d(\\\"#sort\\\").addEventListener(\\\"change\\\",o=>{const[l,v]=o.target.value.split(\\\":\\\");M.sort={by:l,dir:+v},$()}),D(\\\"[data-view]\\\").forEach(o=>o.addEventListener(\\\"click\\\",()=>{if(M.view===o.dataset.view)return;M.view=o.dataset.view,D(\\\"[data-view]\\\").forEach(v=>v.classList.toggle(\\\"active\\\",v===o)),s.classList.toggle(\\\"grid\\\",M.view===\\\"grid\\\"),s.classList.toggle(\\\"list\\\",M.view===\\\"list\\\");const l=d(\\\".list-head\\\",s);if(l)l.hidden=M.view===\\\"grid\\\";else if(M.view===\\\"list\\\"){Z();return}$()})),s.addEventListener(\\\"change\\\",o=>{if(o.target.id===\\\"select-all\\\")D(\\\".row-check\\\",s).forEach(l=>{l.checked=o.target.checked,l.closest(\\\".item\\\").classList.toggle(\\\"selected\\\",l.checked),l.checked?P.set(l.dataset.link,l.dataset.link):P.delete(l.dataset.link)}),ne();else if(o.target.classList.contains(\\\"row-check\\\")){const l=o.target;l.closest(\\\".item\\\").classList.toggle(\\\"selected\\\",l.checked),l.checked?P.set(l.dataset.link,l.dataset.link):P.delete(l.dataset.link),ne()}}),s.addEventListener(\\\"click\\\",o=>{const l=o.target.closest(\\\".item\\\");if(!l)return;const v=g[+l.dataset.idx];if(!v)return;if(o.target.closest(\\\"[data-act]\\\")?.dataset.act===\\\"copy\\\"){o.preventDefault(),de(V(v.link));return}o.target.closest(\\\"[data-open]\\\")&&e.onOpen&&(o.preventDefault(),e.onOpen(v))}),n.items.length&&($(),n.done&&e.onDone?.(n.items)),m()}async function je(e,t){await Promise.all([S(\\\"https://cdn.jsdelivr.net/npm/marked@13.0.3/marked.min.js\\\"),S(\\\"https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js\\\")]),e.innerHTML=window.DOMPurify.sanitize(window.marked.parse(t)),e.hidden=!1}function He(e){const t=b,n=i=>e.find(c=>c.name.toLowerCase()===i&&c.link),a=[];if(p.render_head_md){const i=n(\\\"head.md\\\");i&&a.push([i,\\\"#head-md\\\"])}if(p.render_readme_md){const i=n(\\\"readme.md\\\");i&&a.push([i,\\\"#readme-md\\\"])}a.forEach(async([i,c])=>{try{const s=\\\"gdi-md:\\\"+i.name+i.modifiedTime+i.size;let f=sessionStorage.getItem(s);if(f===null){const w=await fetch(ce(i.link));if(!w.ok)return;f=await w.text();try{sessionStorage.setItem(s,f)}catch{}}t===b&&await je(d(c),f)}catch{}})}function Ke(){const e=T;if(e.fallback){F(\\\"Shared folder\\\"),A().innerHTML=we(ge([{label:\\\"Home\\\",href:\\\"/\\\",icon:\\\"home\\\"},{label:\\\"Shared folder\\\"}])),ye({fetchPage:(i,c)=>B(\\\"/0:fallback\\\",{id:e.id,type:\\\"folder\\\",page_token:i,page_index:c}),hrefFor:i=>`/fallback?id=${encodeURIComponent(i.id)}${i.mimeType===I?\\\"\\\":\\\"&a=view\\\"}`,cacheKey:\\\"fb:\\\"+e.id,cached:be(\\\"fb:\\\"+e.id),onDone:He});return}const t=e.path.split(\\\"/\\\").filter(Boolean);F(t.length?re(t[t.length-1]):C[e.drive]),A().innerHTML=we(Se(e.drive,e.path,!1));const n=location.pathname,a=\\\"gdi-pw:\\\"+n;ye({fetchPage:(i,c)=>B(n,{page_token:i,page_index:c,password:sessionStorage.getItem(a)||\\\"\\\"}),hrefFor:i=>n+encodeURIComponent(i.name)+(i.mimeType===I?\\\"/\\\":\\\"?a=view\\\"),cacheKey:\\\"p:\\\"+n,cached:be(\\\"p:\\\"+n),onDone:He,onPassword:()=>We(a)})}function be(e){const t=me.get(e);return!t||Date.now()-t.t>300*1e3?null:{items:t.items.slice(),next:t.next,index:t.index,done:t.done}}function We(e){d(\\\"#items\\\").innerHTML=`<form class=\\\"password-form\\\" id=\\\"pw-form\\\">${u(\\\"lock\\\")}<h3>This folder is password protected</h3>\\n      <input type=\\\"password\\\" class=\\\"input\\\" id=\\\"pw\\\" placeholder=\\\"Password\\\" autofocus required>\\n      <button class=\\\"btn btn-primary\\\">Unlock</button></form>`,d(\\\"#pw-form\\\").addEventListener(\\\"submit\\\",t=>{t.preventDefault(),sessionStorage.setItem(e,d(\\\"#pw\\\").value),Z()})}function Je(){const e=T;F(\\\"Search: \\\"+e.q),A().innerHTML=we(`<div class=\\\"page-head\\\"><h1>Results for \\\\u201C${r(e.q)}\\\\u201D</h1><p class=\\\"muted\\\">in ${r(C[e.drive]||\\\"Drive\\\")}</p></div>`),d(\\\"#filter\\\").placeholder=\\\"Filter results\\\",ye({fetchPage:(t,n)=>B(`/${e.drive}:search`,{q:e.q,page_token:t,page_index:n}),hrefFor:()=>null,onOpen:Xe,emptyHtml:O(\\\"search\\\",\\\"No results\\\",`Nothing matched \\\\u201C${e.q}\\\\u201D. Try fewer or different words.`)})}async function Xe(e){const t=e.mimeType===I,n=`/fallback?id=${encodeURIComponent(e.id)}${t?\\\"\\\":\\\"&a=view\\\"}`;if(e.rootIdx===-2)return j(n);R(!0);try{const a=await fetch(`/${e.rootIdx>=0?e.rootIdx:T.drive}:id2path`,{method:\\\"POST\\\",headers:{\\\"Content-Type\\\":\\\"application/json\\\"},body:JSON.stringify({id:e.id})}),i=await a.json().catch(()=>({}));if(a.ok&&i.path)return j(i.path+(t?\\\"\\\":\\\"?a=view\\\"))}catch{}finally{R(!1)}j(n)}async function Ze(){const e=T,t=b,n=e.fallback?\\\"\\\":re(e.path.split(\\\"/\\\").pop());F(n||\\\"File\\\"),A().innerHTML=`${e.fallback?ge([{label:\\\"Home\\\",href:\\\"/\\\",icon:\\\"home\\\"},{label:\\\"File\\\"}]):Se(e.drive,e.path,!0)}\\n<section class=\\\"viewer card\\\"><div class=\\\"viewer-head\\\">${ve(1)}</div><div class=\\\"viewer-body\\\"><div class=\\\"spinner\\\"></div></div></section>`,R(!0);let a;try{a=e.fallback?await B(\\\"/0:fallback\\\",{id:e.id}):await B(location.pathname,{})}catch(i){t===b&&(d(\\\".viewer\\\").outerHTML=`<section class=\\\"card\\\">${W(i)}</section>`);return}finally{R(!1)}if(t===b){if(a.mimeType===I)return j(location.pathname+\\\"/\\\",!0);F(a.name),Qe(a,t)}}const Ye=[[\\\"VLC\\\",e=>`vlc://${e}`],[\\\"PotPlayer\\\",e=>`potplayer://${e}`],[\\\"IINA\\\",e=>`iina://weblink?url=${encodeURIComponent(e)}`],[\\\"nPlayer\\\",e=>`nplayer-${e}`],[\\\"MX Player\\\",(e,t)=>`intent:${e}#Intent;package=com.mxtech.videoplayer.ad;S.title=${encodeURIComponent(t)};end`],[\\\"MX Player Pro\\\",(e,t)=>`intent:${e}#Intent;package=com.mxtech.videoplayer.pro;S.title=${encodeURIComponent(t)};end`],[\\\"mpv (Android)\\\",e=>`intent://${e.replace(/^https?:\\\\/\\\\//,\\\"\\\")}#Intent;type=video/any;package=is.xyz.mpv;scheme=https;end;`],[\\\"mpv\\\",e=>`mpv://${btoa(e)}`],[\\\"1DM\\\",(e,t)=>`intent:${e}#Intent;component=idm.internet.download.manager/idm.internet.download.manager.Downloader;S.title=${encodeURIComponent(t)};end`]];function Qe(e,t){const n=te(e),a=V(e.link),i=ee[e.mimeType],c=n===\\\"video\\\"&&p.disable_video_download||n===\\\"audio\\\"&&p.disable_audio_download,s=[i?i.name:N(e).toUpperCase(),z(e.size),xe(e.modifiedTime,!0)].filter(Boolean),f=n===\\\"video\\\"||n===\\\"audio\\\";let w=\\\"\\\";i?w=i.formats.map((m,y)=>`<a class=\\\"btn${y===0?\\\" btn-primary\\\":\\\"\\\"}\\\" href=\\\"${r(a)}&fmt=${m}\\\" download>${u(\\\"download\\\")}${m.toUpperCase()}</a>`).join(\\\"\\\"):c||(w=`<a class=\\\"btn btn-primary\\\" href=\\\"${r(a)}\\\" download>${u(\\\"download\\\")}Download</a>\\n        <button class=\\\"btn\\\" id=\\\"copy-link\\\">${u(\\\"link\\\")}Copy link</button>\\n        ${f?`<div class=\\\"menu\\\"><button class=\\\"btn\\\" data-menu>${u(\\\"external\\\")}Open in${u(\\\"down\\\",\\\"sm\\\")}</button>\\n          <div class=\\\"menu-pop right\\\">${Ye.map(([m,y])=>`<a class=\\\"menu-item\\\" href=\\\"${r(y(a,e.name))}\\\" data-native>${r(m)}</a>`).join(\\\"\\\")}</div></div>`:\\\"\\\"}`),d(\\\".viewer\\\").outerHTML=`<section class=\\\"viewer card\\\">\\n  <div class=\\\"viewer-head\\\">\\n    <div class=\\\"viewer-title\\\">${pe(e)}<div><h1 title=\\\"${r(e.name)}\\\">${r(e.name)}</h1><p class=\\\"muted\\\">${r(s.join(\\\" \\\\xB7 \\\"))}</p></div></div>\\n    <div class=\\\"viewer-actions\\\">${w}</div>\\n  </div>\\n  <div class=\\\"viewer-body\\\" id=\\\"preview\\\"></div>\\n</section>`,d(\\\"#copy-link\\\")?.addEventListener(\\\"click\\\",()=>de(a));const g=d(\\\"#preview\\\"),$={video:it,audio:st,image:ot,pdf:rt,code:ct};i?g.innerHTML=O(i.icon,\\\"Export to download\\\",`${i.name}s can't be previewed here. Choose a format above.`):$[n]&&!(p.disable_player&&f)?Promise.resolve($[n](g,e,a,t)).catch(m=>{t===b&&(g.innerHTML=W(m))}):g.innerHTML=O(n===\\\"file\\\"?\\\"file\\\":n,\\\"No preview available\\\",c?\\\"\\\":\\\"Download the file to open it.\\\")}async function ae(e){if(T.fallback)return[];const t=location.pathname.replace(/[^/]*$/,\\\"\\\");let n=be(\\\"p:\\\"+t);if(!n||!n.done){const i=[];let c=null,s=0;for(let f=0;f<10;f++){const w=await B(t,{page_token:c,page_index:s,password:sessionStorage.getItem(\\\"gdi-pw:\\\"+t)||\\\"\\\"});if(i.push(...w?.data?.files||[]),c=w.nextPageToken,s=(w.curPageIndex||0)+1,!c)break}n={items:i},me.set(\\\"p:\\\"+t,{items:i,next:null,index:s,done:!0,t:Date.now()})}const a=typeof e==\\\"function\\\"?e:i=>te(i)===e;return n.items.filter(a).sort((i,c)=>i.name.localeCompare(c.name,void 0,{numeric:!0})).map(i=>({...i,href:t+encodeURIComponent(i.name)+\\\"?a=view\\\"}))}const ie=/\\\\.(srt|vtt|ass|ssa)$/i;function Ie(e){if(!/^[a-z]{2,3}(-[a-z]{2,4})?$/i.test(e))return\\\"\\\";try{const t=new Intl.DisplayNames([navigator.language||\\\"en\\\"],{type:\\\"language\\\"}).of(e);return t&&t.toLowerCase()!==e.toLowerCase()?t:\\\"\\\"}catch{return\\\"\\\"}}async function et(e){if(H.subtitles===!1||T.fallback)return[];const t=await ae(s=>ie.test(s.name));if(!t.length)return[];const n=e.name.replace(/\\\\.[^.]+$/,\\\"\\\").toLowerCase();let a=t.filter(s=>s.name.toLowerCase().startsWith(n)),i=!0;!a.length&&(await ae(\\\"video\\\")).length===1&&(a=t,i=!1);const c=(navigator.language||\\\"en\\\").slice(0,2).toLowerCase();return a.map(s=>{const f=i?s.name.slice(n.length).replace(ie,\\\"\\\").replace(/^[\\\\s._-]+/,\\\"\\\"):s.name.replace(ie,\\\"\\\"),w=f.split(/[\\\\s._-]+/).filter(Boolean),g=w.find(y=>Ie(y))||\\\"\\\",$=i?w.map(y=>Ie(y)||y).join(\\\" \\\"):f,m=N(s).toLowerCase()===\\\"ssa\\\"?\\\"ass\\\":N(s).toLowerCase();return{name:$||\\\"Default\\\",lang:g.toLowerCase(),type:m,url:V(s.link)}}).sort((s,f)=>f.lang.startsWith(c)-s.lang.startsWith(c)||s.name.localeCompare(f.name))}const $e=new Map;async function tt(e){return e.type===\\\"ass\\\"?null:($e.has(e.url)||$e.set(e.url,fetch(e.url).then(t=>t.ok?t.text():Promise.reject(new Error(t.status))).then(t=>(t=t.replace(/^\\\\uFEFF/,\\\"\\\").replace(/\\\\r\\\\n?/g,`\\n`),e.type===\\\"srt\\\"&&(t=`WEBVTT\\n\\n`+t.replace(/(\\\\d\\\\d:\\\\d\\\\d:\\\\d\\\\d),(\\\\d{3})/g,\\\"$1.$2\\\")),URL.createObjectURL(new Blob([t],{type:\\\"text/vtt\\\"})))).catch(()=>null)),$e.get(e.url))}async function nt(e){const t=await Promise.all(e.map(tt));return e.map((n,a)=>({...n,vtt:t[a]})).filter(n=>n.vtt)}const Pe=(e,t,n)=>Promise.race([e.catch(()=>n),new Promise(a=>setTimeout(()=>a(n),t))]),ke=\\\"gdi-pos\\\";function at(e){try{return(JSON.parse(localStorage.getItem(ke))||{})[e]||0}catch{return 0}}function De(e,t,n){try{const a=JSON.parse(localStorage.getItem(ke))||{};delete a[e],t>5&&n&&t<n-10&&(a[e]=Math.floor(t));const i=Object.keys(a);i.length>100&&delete a[i[0]],localStorage.setItem(ke,JSON.stringify(a))}catch{}}function J(e,t){if(H.remember_position===!1)return;let n=0;const a=()=>{const i=at(t);i&&i<e.duration-10&&(e.currentTime=i)};e.readyState>=1?a():e.addEventListener(\\\"loadedmetadata\\\",a,{once:!0}),e.addEventListener(\\\"timeupdate\\\",()=>{Date.now()-n>4e3&&(n=Date.now(),De(t,e.currentTime,e.duration))}),e.addEventListener(\\\"ended\\\",()=>De(t,0,0))}async function it(e,t,n,a){const i=p.poster||\\\"\\\",c=H.player||\\\"artplayer\\\",s=/\\\\.m3u8$/i.test(t.name),f=t.mimeType&&t.mimeType.startsWith(\\\"video/\\\")&&!/matroska|x-msvideo|x-ms-wmv/.test(t.mimeType)?t.mimeType:\\\"video/mp4\\\",w=location.pathname,g=()=>S(\\\"https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js\\\");e.classList.add(\\\"media\\\"),e.innerHTML='<div class=\\\"spinner\\\"></div>';const $=/mkv|avi|wmv|flv|rmvb?|asf/i.test(N(t))?'<p class=\\\"muted hint\\\">'+u(\\\"alert\\\",\\\"sm\\\")+\\\"Browsers can't play every \\\"+r(N(t).toUpperCase())+\\\" file. If it doesn't play, use \\\\u201COpen in\\\\u201D.</p>\\\":\\\"\\\",m=await Pe(et(t),4e3,[]);if(a!==b)return;const y=l=>l.length?'<div class=\\\"subs-bar\\\">'+u(\\\"file\\\",\\\"sm\\\")+'<span class=\\\"muted\\\">Subtitles:</span>'+l.map(v=>'<span class=\\\"chip\\\">'+r(v.name)+\\\"</span>\\\").join(\\\"\\\")+\\\"</div>\\\":\\\"\\\",Y=l=>l.map((v,_)=>'<track kind=\\\"subtitles\\\" label=\\\"'+r(v.name)+'\\\" srclang=\\\"'+r(v.lang||\\\"und\\\")+'\\\" src=\\\"'+r(v.vtt)+'\\\"'+(_===0?\\\" default\\\":\\\"\\\")+\\\">\\\").join(\\\"\\\"),Q=(l,v)=>'<video id=\\\"'+l+'\\\" class=\\\"video\\\" playsinline controls preload=\\\"metadata\\\"'+(i?' poster=\\\"'+r(i)+'\\\"':\\\"\\\")+'><source src=\\\"'+r(n)+'\\\" type=\\\"'+(s?\\\"application/x-mpegURL\\\":r(f))+'\\\">'+Y(v)+\\\"</video>\\\";if(c===\\\"artplayer\\\"){e.innerHTML='<div id=\\\"art\\\" class=\\\"art-box\\\"></div>'+y(m)+$;const l=getComputedStyle(document.documentElement).getPropertyValue(\\\"--accent\\\").trim()||\\\"#3b82f6\\\";try{await Promise.all([S(\\\"https://cdn.jsdelivr.net/npm/artplayer@\\\"+(H.artplayer_version||\\\"5.4.0\\\")+\\\"/dist/artplayer.js\\\"),s?g():null])}catch{e.innerHTML=Q(\\\"video\\\",[])+$;return}if(a!==b)return;const v=Object.assign(document.createElement(\\\"input\\\"),{type:\\\"file\\\",accept:\\\".srt,.vtt,.ass,.ssa\\\",hidden:!0});e.appendChild(v);const _=[[\\\"Small\\\",\\\"18px\\\"],[\\\"Medium\\\",\\\"24px\\\"],[\\\"Large\\\",\\\"32px\\\"],[\\\"Huge\\\",\\\"42px\\\"]],x=[];m.length&&x.push({name:\\\"subs\\\",width:260,html:\\\"Subtitle\\\",tooltip:m[0].name,icon:u(\\\"file\\\",\\\"sm\\\"),selector:[{html:\\\"Off\\\",off:!0},...m.map((h,L)=>({html:r(h.name),default:L===0,url:h.url,type:h.type}))],onSelect(h){return h.off?k.subtitle.show=!1:(k.subtitle.switch(h.url,{name:h.html,type:h.type}),k.subtitle.show=!0),h.html}}),x.push({html:\\\"Subtitle size\\\",tooltip:\\\"Medium\\\",icon:u(\\\"file\\\",\\\"sm\\\"),selector:_.map(([h,L])=>({html:h,default:h===\\\"Medium\\\",px:L})),onSelect(h){return k.subtitle.style({fontSize:h.px}),h.html}}),x.push({html:\\\"Load subtitle from device\\\",icon:u(\\\"download\\\",\\\"sm\\\"),onClick(){return v.click(),\\\"Choose\\\\u2026\\\"}});const k=new window.Artplayer({container:\\\"#art\\\",url:n,poster:i,title:t.name,theme:l,volume:.8,type:s?\\\"m3u8\\\":\\\"\\\",lang:(navigator.language||\\\"en\\\").toLowerCase(),setting:!0,settings:x,playbackRate:!0,aspectRatio:!0,flip:!0,subtitleOffset:!0,pip:!0,screenshot:!0,fullscreen:!0,fullscreenWeb:!0,miniProgressBar:!0,mutex:!0,hotkey:!0,fastForward:!0,lock:!0,gesture:!0,autoOrientation:!0,playsInline:!0,airplay:!0,backdrop:!0,autoSize:!1,autoMini:!1,moreVideoAttr:{preload:\\\"metadata\\\"},subtitle:m.length?{url:m[0].url,type:m[0].type,name:m[0].name,escape:!0,encoding:\\\"utf-8\\\",style:{fontSize:\\\"24px\\\",textShadow:\\\"0 1px 3px #000, 0 0 6px #000\\\"}}:{},customType:{m3u8(h,L,U){if(window.Hls&&window.Hls.isSupported()){U.hls&&U.hls.destroy();const q=new window.Hls;q.loadSource(L),q.attachMedia(h),U.hls=q,U.on(\\\"destroy\\\",()=>q.destroy())}else h.src=L}}});v.addEventListener(\\\"change\\\",()=>{const h=v.files[0];if(!h)return;const L=(h.name.match(ie)||[])[1]||\\\"srt\\\";k.subtitle.switch(URL.createObjectURL(h),{name:h.name,type:L.toLowerCase()===\\\"ssa\\\"?\\\"ass\\\":L.toLowerCase()}),k.subtitle.show=!0,k.notice.show=\\\"Subtitle: \\\"+h.name,v.value=\\\"\\\"}),k.on(\\\"ready\\\",()=>J(k.video,w)),se(()=>k.destroy(!1));return}const o=m.length&&c!==\\\"jwplayer\\\"?await Pe(nt(m),5e3,[]):[];a===b&&(c===\\\"videojs\\\"?(e.innerHTML='<video id=\\\"vjs\\\" class=\\\"video-js vjs-big-play-centered\\\" controls preload=\\\"metadata\\\"'+(i?' poster=\\\"'+r(i)+'\\\"':\\\"\\\")+'><source src=\\\"'+r(n)+'\\\" type=\\\"'+(s?\\\"application/x-mpegURL\\\":r(f))+'\\\">'+Y(o)+\\\"</video>\\\"+y(m)+$,le(\\\"https://vjs.zencdn.net/\\\"+H.videojs_version+\\\"/video-js.css\\\"),S(\\\"https://vjs.zencdn.net/\\\"+H.videojs_version+\\\"/video.min.js\\\").then(()=>{const l=window.videojs(\\\"vjs\\\",{playbackRates:[.5,.75,1,1.25,1.5,2],controlBar:{pictureInPictureToggle:!0}});se(()=>l.dispose()),l.ready(()=>J(l.tech(!0).el(),w))})):c===\\\"dplayer\\\"?(e.innerHTML='<div id=\\\"dplayer\\\"></div>'+y(m)+$,le(\\\"https://cdn.jsdelivr.net/npm/dplayer@1.27.1/dist/DPlayer.min.css\\\"),(s?g():Promise.resolve()).then(()=>S(\\\"https://cdn.jsdelivr.net/npm/dplayer@1.27.1/dist/DPlayer.min.js\\\")).then(()=>{const l=new window.DPlayer({container:d(\\\"#dplayer\\\"),screenshot:!0,hotkey:!0,playbackSpeed:[.5,.75,1,1.25,1.5,2],theme:getComputedStyle(document.documentElement).getPropertyValue(\\\"--accent\\\").trim()||void 0,video:{url:n,pic:i,type:s?\\\"hls\\\":\\\"auto\\\"},subtitle:o[0]?{url:o[0].vtt,type:\\\"webvtt\\\",fontSize:\\\"24px\\\"}:void 0});se(()=>l.destroy()),J(l.video,w)})):c===\\\"jwplayer\\\"?(e.innerHTML='<div id=\\\"jw\\\"></div>'+y(m)+$,S(\\\"https://ssl.p.jwpcdn.com/player/v/\\\"+H.jwplayer_version+\\\"/jwplayer.js\\\").then(()=>window.jwplayer(\\\"jw\\\").setup({file:n,type:s?\\\"hls\\\":\\\"mp4\\\",image:i,width:\\\"100%\\\",aspectratio:\\\"16:9\\\",title:t.name,playbackRateControls:!0,tracks:m.filter(l=>l.type!==\\\"ass\\\").map((l,v)=>({file:l.url,label:l.name,kind:\\\"captions\\\",default:v===0}))}))):c===\\\"native\\\"?(e.innerHTML=Q(\\\"video\\\",o)+y(m)+$,J(d(\\\"#video\\\"),w)):(e.innerHTML=Q(\\\"plyr\\\",o)+y(m)+$,J(d(\\\"#plyr\\\"),w),le(\\\"https://cdn.plyr.io/\\\"+H.plyr_io_version+\\\"/plyr.css\\\"),S(\\\"https://cdn.plyr.io/\\\"+H.plyr_io_version+\\\"/plyr.polyfilled.js\\\").then(()=>{a===b&&se((l=>()=>l.destroy())(new window.Plyr(\\\"#plyr\\\",{keyboard:{focused:!0,global:!0},settings:[\\\"captions\\\",\\\"quality\\\",\\\"speed\\\",\\\"loop\\\"],controls:[\\\"play-large\\\",\\\"rewind\\\",\\\"play\\\",\\\"fast-forward\\\",\\\"progress\\\",\\\"current-time\\\",\\\"duration\\\",\\\"mute\\\",\\\"volume\\\",\\\"captions\\\",\\\"settings\\\",\\\"pip\\\",\\\"airplay\\\",\\\"fullscreen\\\"],captions:{active:o.length>0,update:!0,language:\\\"auto\\\"},speed:{selected:1,options:[.5,.75,1,1.25,1.5,2]}})))}).catch(()=>{})))}async function st(e,t,n,a){const i=p.audioposter?`<img src=\\\"${r(p.audioposter)}\\\" alt=\\\"\\\">`:u(\\\"audio\\\");e.innerHTML=`<div class=\\\"audio\\\">\\n  <div class=\\\"audio-cover\\\">${i}</div>\\n  <div class=\\\"audio-main\\\">\\n    <div class=\\\"audio-name\\\" id=\\\"audio-name\\\">${r(t.name)}</div>\\n    <audio id=\\\"audio\\\" controls preload=\\\"metadata\\\" src=\\\"${r(n)}\\\"></audio>\\n  </div>\\n</div><ol class=\\\"playlist\\\" id=\\\"playlist\\\" hidden></ol>`;const c=d(\\\"#audio\\\");let s=[];try{s=await ae(\\\"audio\\\")}catch{return}if(a!==b||s.length<2)return;let f=s.findIndex(m=>m.name===t.name);const w=d(\\\"#playlist\\\"),g=()=>{w.innerHTML=s.map((m,y)=>`<li class=\\\"${y===f?\\\"active\\\":\\\"\\\"}\\\" data-i=\\\"${y}\\\">${u(y===f?\\\"play\\\":\\\"audio\\\",\\\"sm\\\")}<span>${r(m.name)}</span><span class=\\\"muted\\\">${r(z(m.size))}</span></li>`).join(\\\"\\\")},$=m=>{f=m,c.src=V(s[m].link),d(\\\"#audio-name\\\").textContent=s[m].name,history.replaceState(null,\\\"\\\",s[m].href),F(s[m].name),c.play().catch(()=>{}),g()};w.hidden=!1,g(),w.addEventListener(\\\"click\\\",m=>{const y=m.target.closest(\\\"li\\\");y&&$(+y.dataset.i)}),c.addEventListener(\\\"ended\\\",()=>{f<s.length-1&&$(f+1)})}async function ot(e,t,n,a){e.classList.add(\\\"media\\\"),e.innerHTML=`<figure class=\\\"image-view\\\">\\n  <button class=\\\"nav-btn prev\\\" hidden title=\\\"Previous (\\\\u2190)\\\">${u(\\\"left\\\")}</button>\\n  <img id=\\\"img\\\" src=\\\"${r(n)}&inline=true\\\" alt=\\\"${r(t.name)}\\\">\\n  <button class=\\\"nav-btn next\\\" hidden title=\\\"Next (\\\\u2192)\\\">${u(\\\"right\\\")}</button>\\n</figure>`,d(\\\"#img\\\").addEventListener(\\\"click\\\",g=>g.target.classList.toggle(\\\"zoom\\\"));let i=[];try{i=await ae(\\\"image\\\")}catch{return}if(a!==b||i.length<2)return;const c=i.findIndex(g=>g.name===t.name),s=i[c-1],f=i[c+1];if(s){const g=d(\\\".nav-btn.prev\\\");g.hidden=!1,g.onclick=()=>j(s.href,!0)}if(f){const g=d(\\\".nav-btn.next\\\");g.hidden=!1,g.onclick=()=>j(f.href,!0)}const w=g=>{if(a!==b)return document.removeEventListener(\\\"keydown\\\",w);/INPUT|TEXTAREA/.test(document.activeElement?.tagName)||(g.key===\\\"ArrowLeft\\\"&&s&&j(s.href,!0),g.key===\\\"ArrowRight\\\"&&f&&j(f.href,!0))};document.addEventListener(\\\"keydown\\\",w),[s,f].forEach(g=>{g&&(new Image().src=V(g.link)+\\\"&inline=true\\\")})}function rt(e,t,n){e.classList.add(\\\"media\\\"),e.innerHTML=`<iframe class=\\\"pdf\\\" src=\\\"${r(n)}&inline=true\\\" title=\\\"${r(t.name)}\\\"></iframe>`}async function ct(e,t,n,a){if((+t.size||0)>2*1024*1024){e.innerHTML=O(\\\"code\\\",\\\"File too large to preview\\\",\\\"Files over 2 MB must be downloaded.\\\");return}e.innerHTML='<div class=\\\"spinner\\\"></div>';try{const c=await fetch(ce(t.link));if(!c.ok)throw new Error(\\\"Could not load the file (\\\"+c.status+\\\")\\\");const s=await c.text();if(a!==b)return;const f=N(t);if(f===\\\"md\\\"||f===\\\"markdown\\\")e.innerHTML='<div class=\\\"markdown\\\" id=\\\"md\\\"></div>',await je(d(\\\"#md\\\"),s);else{const w=s.replace(/\\\\r\\\\n?/g,`\\n`).replace(/\\\\n$/,\\\"\\\").split(`\\n`);e.innerHTML=`<pre class=\\\"code\\\"><code>${w.map(g=>`<span class=\\\"ln\\\">${r(g)||\\\" \\\"}</span>`).join(\\\"\\\")}</code></pre>`}}catch(c){a===b&&(e.innerHTML=W(c))}}const X={entries:[],mount(){const e=document.createElement(\\\"details\\\");e.className=\\\"debug\\\",e.innerHTML=`<summary>${u(\\\"bug\\\",\\\"sm\\\")}Debug <span class=\\\"badge\\\" id=\\\"dbg-n\\\">0</span></summary><div id=\\\"dbg-log\\\"></div>`,document.body.appendChild(e);const t=window.fetch.bind(window);window.fetch=async(n,a)=>{const i=typeof n==\\\"string\\\"?n:n.url,c=performance.now();try{const s=await t(n,a);return X.add(s.ok?\\\"ok\\\":\\\"err\\\",`${a?.method||\\\"GET\\\"} ${i} \\\\u2192 ${s.status} (${Math.round(performance.now()-c)} ms)`),s}catch(s){throw X.add(\\\"err\\\",`${i} failed: ${s.message}`),s}},window.addEventListener(\\\"error\\\",n=>X.add(\\\"err\\\",n.message)),window.addEventListener(\\\"unhandledrejection\\\",n=>X.add(\\\"err\\\",String(n.reason)))},add(e,t){this.entries.push(`<div class=\\\"dbg ${e}\\\"><time>${new Date().toLocaleTimeString()}</time>${r(t)}</div>`);const n=d(\\\"#dbg-log\\\");n&&(n.innerHTML=this.entries.slice(-200).join(\\\"\\\"),n.scrollTop=n.scrollHeight);const a=d(\\\"#dbg-n\\\");a&&(a.textContent=this.entries.length)}},lt=document.getElementById(\\\"app\\\"),Le=[];function se(e){Le.push(e)}function Z(){for(b++;Le.length;)try{Le.pop()()}catch{}T=Ee(),fe(),R(!1),Ae();const e={home:Ce,list:Ke,search:Je,file:Ze};try{(e[T.page]||Ce)()}catch(t){A().innerHTML=W(t)}}function ze(){Be(),Z()}document.readyState===\\\"loading\\\"?document.addEventListener(\\\"DOMContentLoaded\\\",ze):ze()})();\\n\",\"css\":\":root{--accent: #6366f1;--radius: 14px;--radius-sm: 10px;--font: ui-sans-serif, system-ui, -apple-system, \\\"Segoe UI\\\", Roboto, \\\"Helvetica Neue\\\", Arial, sans-serif;--mono: ui-monospace, SFMono-Regular, Menlo, Consolas, \\\"Liberation Mono\\\", monospace;--ease: cubic-bezier(.2, .8, .2, 1);--bg: #f6f7fb;--bg-grad: radial-gradient(1200px 600px at 10% -10%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%);--surface: #ffffff;--surface-2: #f1f3f8;--surface-hover: #f3f4fa;--border: #e4e7ef;--text: #111827;--muted: #6b7280;--shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 16px rgba(16, 24, 40, .06);--shadow-lg: 0 12px 40px rgba(16, 24, 40, .16);--topbar: rgba(255, 255, 255, .78);--accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);--accent-text: color-mix(in srgb, var(--accent) 80%, #000);color-scheme:light}:root[data-theme=dark]{--bg: #0b0d12;--bg-grad: radial-gradient(1200px 600px at 10% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%);--surface: #12151c;--surface-2: #181c25;--surface-hover: #1a1f2a;--border: #242a36;--text: #e8eaf0;--muted: #8b93a7;--shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 4px 16px rgba(0, 0, 0, .25);--shadow-lg: 0 16px 48px rgba(0, 0, 0, .5);--topbar: rgba(11, 13, 18, .72);--accent-soft: color-mix(in srgb, var(--accent) 20%, transparent);--accent-text: color-mix(in srgb, var(--accent) 70%, #fff);color-scheme:dark}*,*:before,*:after{box-sizing:border-box}html{-webkit-text-size-adjust:100%}body{margin:0;min-height:100vh;display:flex;flex-direction:column;font:14px/1.5 var(--font);color:var(--text);background:var(--bg-grad),var(--bg);background-attachment:fixed;-webkit-font-smoothing:antialiased}#app{display:contents}a{color:inherit;text-decoration:none}button,input,select{font:inherit;color:inherit}h1,h2,h3{margin:0;letter-spacing:-.01em}[hidden]{display:none!important}.muted{color:var(--muted)}.container{width:100%;max-width:1180px;margin:0 auto;padding:0 20px}main.container{flex:1;padding-top:20px;padding-bottom:40px}::selection{background:var(--accent-soft)}.i{width:18px;height:18px;flex:none}.i.sm{width:15px;height:15px}.t-folder{color:#f59e0b}.t-folder path{fill:color-mix(in srgb,#f59e0b 22%,transparent)}.t-video{color:#ef4444}.t-audio{color:#ec4899}.t-image{color:#10b981}.t-pdf{color:#dc2626}.t-archive{color:#a16207}.t-code{color:#0ea5e9}.t-sheet{color:#16a34a}.t-slides{color:#ea580c}.t-text,.t-gdoc{color:#3b82f6}.t-file{color:var(--muted)}.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:36px;padding:0 14px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text);font-weight:500;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,transform .1s,box-shadow .15s}.btn:hover{background:var(--surface-hover)}.btn:active{transform:translateY(1px)}.btn:focus-visible,.input:focus-visible,.check:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.btn:disabled{opacity:.6;cursor:progress}.btn-primary{background:var(--accent);border-color:transparent;color:#fff;box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 35%,transparent)}.btn-primary:hover{background:color-mix(in srgb,var(--accent) 88%,#000)}.btn-ghost{background:transparent;border-color:transparent}.btn-ghost:hover{background:var(--surface-2)}.btn-ghost.active{background:var(--accent-soft);color:var(--accent-text)}.btn-icon{width:36px;padding:0}.btn-sm{height:32px;padding:0 10px;font-size:13px}.btn-sm.btn-icon{width:32px}.btn-block{width:100%}.input,.field input{width:100%;height:40px;padding:0 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);outline:none;transition:border-color .15s,box-shadow .15s}.input:focus,.field input:focus{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}.check{width:16px;height:16px;margin:0;accent-color:var(--accent);cursor:pointer}kbd{font:500 11px var(--mono);padding:2px 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--muted)}.topbar{position:relative;z-index:30;background:var(--topbar);border-bottom:1px solid var(--border);backdrop-filter:saturate(180%) blur(14px);-webkit-backdrop-filter:saturate(180%) blur(14px)}body.fixed-header .topbar{position:sticky;top:0}.topbar-inner{max-width:1180px;margin:0 auto;height:60px;padding:0 20px;display:flex;align-items:center;gap:12px}.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;min-width:0;flex:none}.brand-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}.brand-mark{width:30px;height:30px;border-radius:9px;flex:none;background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 55%,#ec4899));box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 40%,transparent);position:relative}.brand-mark:after{content:\\\"\\\";position:absolute;inset:8px 7px;border-radius:3px;background:#fffffff2;clip-path:polygon(0 0,40% 0,52% 18%,100% 18%,100% 100%,0 100%)}.search{flex:1;max-width:520px;margin-left:auto;position:relative;display:flex;align-items:center;height:40px;padding:0 10px 0 12px;gap:8px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);transition:border-color .15s,box-shadow .15s,background .15s}.search:focus-within{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-soft);background:var(--surface)}.search>.i{color:var(--muted)}.search input{flex:1;min-width:0;border:0;outline:0;background:transparent;height:100%}.search input::-webkit-search-cancel-button{display:none}.search:focus-within kbd{display:none}.top-actions{display:flex;align-items:center;gap:4px}.drive-btn{max-width:240px}.drive-name{overflow:hidden;text-overflow:ellipsis}.progress{position:absolute;left:0;bottom:-1px;height:2px;width:0;background:var(--accent);opacity:0;transition:opacity .3s}.progress.on{opacity:1;width:100%;animation:progress 1.2s var(--ease) infinite}@keyframes progress{0%{transform:scaleX(0);transform-origin:left}50%{transform:scaleX(1);transform-origin:left}51%{transform-origin:right}to{transform:scaleX(0);transform-origin:right}}.menu{position:relative}.menu-pop{position:absolute;top:calc(100% + 6px);left:0;min-width:220px;max-height:60vh;overflow:auto;padding:6px;border:1px solid var(--border);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-lg);opacity:0;transform:translateY(-4px) scale(.98);pointer-events:none;transition:opacity .15s,transform .15s var(--ease);z-index:40}.menu-pop.right{left:auto;right:0}.menu.open .menu-pop{opacity:1;transform:none;pointer-events:auto}.menu-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;white-space:nowrap}.menu-item:hover{background:var(--surface-2)}.menu-item.active{background:var(--accent-soft);color:var(--accent-text)}.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}.crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:2px;margin-bottom:14px;font-size:13.5px}.crumb{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:8px;color:var(--muted);max-width:260px}.crumb span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}a.crumb:hover{background:var(--surface-2);color:var(--text)}.crumb.current{color:var(--text);font-weight:600}.crumbs .sep{width:14px;height:14px;color:var(--muted);opacity:.6}.hero{padding:40px 0 26px}.hero h1{font-size:clamp(26px,4vw,38px);font-weight:800;letter-spacing:-.02em}.hero p{margin:6px 0 0}.drive-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}.drive-card{display:flex;align-items:center;gap:14px;padding:18px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);transition:transform .18s var(--ease),border-color .18s,box-shadow .18s}.drive-card:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--accent) 45%,var(--border));box-shadow:var(--shadow-lg)}.drive-card-icon{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;background:var(--accent-soft);color:var(--accent-text)}.drive-card-icon .i{width:22px;height:22px}.drive-card-name{flex:1;font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.drive-card .chev{color:var(--muted);transition:transform .18s}.drive-card:hover .chev{transform:translate(3px);color:var(--accent)}.page-head{margin:6px 0 16px}.page-head h1{font-size:22px;font-weight:700}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap}.toolbar-right{display:flex;align-items:center;gap:8px}.filter{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;flex:1;max-width:320px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface)}.filter:focus-within{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}.filter .i{color:var(--muted)}.filter input{border:0;outline:0;background:transparent;flex:1;min-width:0}.count{font-size:13px;white-space:nowrap}.select{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 4px 0 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--muted)}.select select{border:0;background:transparent;outline:0;height:100%;color:var(--text);cursor:pointer;padding-right:4px}.select select option{background:var(--surface)}.segmented{display:inline-flex;padding:2px;gap:2px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface)}.segmented .btn{height:30px;width:32px;border-radius:7px}.listing{overflow:hidden}.list-head,.row{display:grid;grid-template-columns:22px minmax(0,1fr) 100px 130px 84px;align-items:center;gap:12px;padding:0 14px}.list-head{height:40px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);border-bottom:1px solid var(--border);background:var(--surface-2)}.row{min-height:50px;border-bottom:1px solid var(--border);transition:background .12s}.row:last-child{border-bottom:0}.row:hover{background:var(--surface-hover)}.row.selected{background:var(--accent-soft)}.row-name{display:flex;align-items:center;gap:12px;min-width:0;padding:12px 0;font-weight:500}.row-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row-name:hover span{color:var(--accent-text)}.row-name .i{width:20px;height:20px}.col-size,.col-date{font-size:13px;white-space:nowrap}.col-size{text-align:right}.row-acts{display:flex;justify-content:flex-end;gap:2px;opacity:0;transition:opacity .12s}.row:hover .row-acts,.row:focus-within .row-acts{opacity:1}.act{width:32px;height:32px;color:var(--muted)}.act:hover{color:var(--text)}.listing.grid #items{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:12px;padding:14px}.listing.grid{background:transparent;border:0;box-shadow:none}.listing.grid #items{padding:0}.tile{position:relative;display:flex;flex-direction:column;overflow:hidden;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);transition:transform .18s var(--ease),box-shadow .18s,border-color .18s}.tile:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg)}.tile.selected{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}.tile-media{position:relative;display:grid;place-items:center;aspect-ratio:4 / 3;background:var(--surface-2);overflow:hidden}.tile-media>.i{width:42px;height:42px;opacity:.9}.tile-media img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.tile-play{position:absolute;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:#0000008c;color:#fff}.tile-play .i{width:16px;height:16px;fill:#fff}.tile-body{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:10px 12px 12px}.tile-name{font-weight:600;font-size:13.5px;line-height:1.35;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;min-height:2.7em}.tile.folder{flex-direction:row;align-items:center}.tile.folder .tile-media{aspect-ratio:auto;width:56px;height:56px;margin:12px 0 12px 12px;border-radius:12px;flex:none}.tile.folder .tile-media>.i{width:26px;height:26px}.tile.folder .tile-body{flex:1;min-width:0;padding:12px}.tile.folder .tile-name{min-height:0}.tile-meta{font-size:12px;color:var(--muted);min-height:18px}.tile-acts{position:absolute;top:8px;right:8px;display:flex;gap:4px;opacity:0;transition:opacity .15s}.tile:hover .tile-acts,.tile:focus-within .tile-acts{opacity:1}.tile-acts .act{background:var(--surface);box-shadow:var(--shadow);color:var(--text)}.tile .check{position:absolute;top:10px;left:10px;z-index:2;width:18px;height:18px;opacity:0;transition:opacity .15s}.tile:hover .check,.tile .check:checked,.tile .check:focus-visible{opacity:1}.empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:56px 20px;gap:8px;color:var(--muted);grid-column:1 / -1}.empty .i{width:40px;height:40px;opacity:.6;margin-bottom:6px}.empty h3{color:var(--text);font-size:16px}.empty p{margin:0 0 8px;max-width:420px}.skeleton{display:contents}.sk-row{display:grid;grid-template-columns:22px 1fr 100px 130px;gap:12px;align-items:center;height:50px;padding:0 14px;border-bottom:1px solid var(--border)}.sk-row span{height:12px;border-radius:6px;background:linear-gradient(90deg,var(--surface-2),var(--surface-hover),var(--surface-2));background-size:200% 100%;animation:shimmer 1.2s linear infinite}.sk-row span:first-child{width:20px;height:20px}.listing.grid .sk-row{display:block;height:auto;aspect-ratio:4 / 3.6;border:1px solid var(--border);border-radius:var(--radius);padding:0;overflow:hidden}.listing.grid .sk-row span{display:block;height:100%;width:100%;border-radius:0}.listing.grid .sk-row span+span{display:none}@keyframes shimmer{to{background-position:-200% 0}}.spinner{width:28px;height:28px;margin:48px auto;border-radius:50%;border:3px solid var(--border);border-top-color:var(--accent);animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.password-form{display:flex;flex-direction:column;align-items:center;gap:12px;padding:48px 20px;max-width:340px;margin:0 auto;text-align:center}.password-form>.i{width:34px;height:34px;color:var(--accent)}.alert{padding:10px 12px;border-radius:var(--radius-sm);font-size:13.5px}.alert-error{background:color-mix(in srgb,#ef4444 12%,transparent);color:#ef4444;border:1px solid color-mix(in srgb,#ef4444 30%,transparent)}.markdown{padding:22px 26px;margin:0 0 14px;line-height:1.7;overflow-wrap:anywhere}#readme-md{margin:14px 0 0}.markdown>:first-child{margin-top:0}.markdown>:last-child{margin-bottom:0}.markdown h1,.markdown h2,.markdown h3{margin:1.2em 0 .5em}.markdown a{color:var(--accent-text);text-decoration:underline;text-underline-offset:2px}.markdown img{max-width:100%;border-radius:8px}.markdown code{font-family:var(--mono);font-size:.9em;padding:2px 6px;border-radius:6px;background:var(--surface-2)}.markdown pre{padding:14px;border-radius:10px;background:var(--surface-2);overflow:auto}.markdown pre code{padding:0;background:none}.markdown blockquote{margin:0;padding-left:14px;border-left:3px solid var(--border);color:var(--muted)}.markdown table{border-collapse:collapse}.markdown th,.markdown td{border:1px solid var(--border);padding:6px 10px}.viewer{overflow:hidden}.viewer-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 20px;border-bottom:1px solid var(--border);flex-wrap:wrap}.viewer-title{display:flex;align-items:center;gap:14px;min-width:0;flex:1 1 320px}.viewer-title>.i{width:36px;height:36px;padding:7px;border-radius:10px;background:var(--surface-2)}.viewer-title>div{min-width:0}.viewer-title h1{font-size:17px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.viewer-title p{margin:2px 0 0;font-size:13px}.viewer-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.viewer-body{padding:20px}.viewer-body.media{padding:0;background:#000}.viewer-body.media .hint{background:var(--surface);margin:0;padding:10px 16px;display:flex;gap:6px;align-items:center;font-size:13px}.video,.video-js,.art-box{display:block;width:100%;aspect-ratio:16 / 9;max-height:78vh;background:#000}.art-box{height:auto}.subs-bar{background:var(--surface);display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 16px;font-size:13px;border-top:1px solid var(--border)}.subs-bar .chip{padding:2px 10px;border-radius:999px;background:var(--hover, rgba(127,127,127,.12))}.viewer .plyr{--plyr-color-main: var(--accent)}.image-view{position:relative;margin:0;display:grid;place-items:center;min-height:300px;background:repeating-conic-gradient(#0000 0 25%,#ffffff08 0 50%) 0 0 / 22px 22px,#0a0a0a}.image-view img{display:block;max-width:100%;max-height:78vh;object-fit:contain;cursor:zoom-in}.image-view img.zoom{max-height:none;cursor:zoom-out}.nav-btn{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:50%;border:0;display:grid;place-items:center;background:#ffffff24;color:#fff;cursor:pointer;backdrop-filter:blur(6px);transition:background .15s}.nav-btn:hover{background:#ffffff47}.nav-btn.prev{left:14px}.nav-btn.next{right:14px}.pdf{display:block;width:100%;height:80vh;border:0;background:#fff}.code{margin:0;max-height:75vh;overflow:auto;font:13px/1.6 var(--mono);background:var(--surface-2);border-radius:10px;padding:14px 0;counter-reset:ln}.code .ln{display:block;padding:0 16px 0 0;white-space:pre}.code .ln:before{counter-increment:ln;content:counter(ln);display:inline-block;width:48px;padding-right:14px;margin-right:14px;text-align:right;color:var(--muted);opacity:.6;border-right:1px solid var(--border);user-select:none}.audio{display:flex;align-items:center;gap:20px}.audio-cover{width:120px;height:120px;flex:none;display:grid;place-items:center;border-radius:16px;overflow:hidden;background:linear-gradient(135deg,var(--accent),#ec4899);color:#fff;box-shadow:var(--shadow-lg)}.audio-cover .i{width:44px;height:44px}.audio-cover img{width:100%;height:100%;object-fit:cover}.audio-main{flex:1;min-width:0}.audio-name{font-weight:700;font-size:16px;margin-bottom:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.audio audio{width:100%}.playlist{list-style:none;margin:20px 0 0;padding:6px;border:1px solid var(--border);border-radius:var(--radius-sm);max-height:360px;overflow:auto}.playlist li{display:grid;grid-template-columns:18px 1fr auto;gap:10px;align-items:center;padding:8px 10px;border-radius:8px;cursor:pointer}.playlist li span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.playlist li:hover{background:var(--surface-2)}.playlist li.active{background:var(--accent-soft);color:var(--accent-text);font-weight:600}.selbar{position:fixed;left:50%;bottom:22px;transform:translate(-50%);z-index:50;display:flex;align-items:center;gap:10px;padding:8px 8px 8px 16px;border:1px solid var(--border);border-radius:14px;background:var(--surface);box-shadow:var(--shadow-lg);animation:pop .2s var(--ease)}.selbar #sel-count{font-weight:600;font-size:13.5px}@keyframes pop{0%{opacity:0;transform:translate(-50%,8px)}}#toasts{position:fixed;right:20px;bottom:20px;z-index:60;display:flex;flex-direction:column;gap:8px}.toast{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:12px;background:var(--text);color:var(--bg);font-weight:500;box-shadow:var(--shadow-lg);animation:toast-in .25s var(--ease)}.toast.ok .i{color:#22c55e}.toast.error .i{color:#ef4444}.toast.out{opacity:0;transform:translateY(6px);transition:.25s}@keyframes toast-in{0%{opacity:0;transform:translateY(8px)}}.quota{margin:0 0 20px;font-size:12.5px;color:var(--muted)}.quota-bar{height:6px;margin-top:6px;border-radius:6px;background:var(--surface-2);overflow:hidden}.quota-bar span{display:block;height:100%;background:var(--accent);border-radius:inherit;transition:width .5s var(--ease)}.quota.warn .quota-bar span{background:#ef4444}.footer{border-top:1px solid var(--border);font-size:13px;color:var(--muted)}body.fixed-footer .footer{position:sticky;bottom:0;background:var(--topbar);backdrop-filter:blur(14px)}.footer-inner{display:flex;justify-content:space-between;gap:12px;padding-top:18px;padding-bottom:18px;flex-wrap:wrap}.footer a:hover{color:var(--text)}.debug{position:fixed;left:16px;bottom:16px;z-index:55;max-width:min(640px,calc(100vw - 32px));background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:12px;font:12px var(--mono);box-shadow:var(--shadow-lg)}.debug summary{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;list-style:none}.debug .badge{background:#1f6feb;color:#fff;border-radius:10px;padding:0 7px}#dbg-log{max-height:280px;overflow:auto;padding:0 12px 10px}.dbg{padding:3px 0;border-top:1px solid #21262d;word-break:break-all}.dbg time{color:#6e7681;margin-right:8px}.dbg.err{color:#ff7b72}.dbg.ok{color:#7ee787}body.auth{display:grid;place-items:center;padding:24px}.auth-card{width:100%;max-width:380px;padding:32px 28px;background:var(--surface);border:1px solid var(--border);border-radius:20px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:16px}.auth-card.center{text-align:center;align-items:center}.auth-card h1{font-size:20px}.auth-card p{margin:0}.auth-brand{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}.auth-brand .brand-mark{width:44px;height:44px;border-radius:13px}.auth-brand .brand-mark:after{inset:12px 10px}.auth-brand p{color:var(--muted)}.stack{display:flex;flex-direction:column;gap:12px}.field{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500}.divider{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px}.divider:before,.divider:after{content:\\\"\\\";flex:1;height:1px;background:var(--border)}@media(max-width:860px){.list-head,.row{grid-template-columns:22px minmax(0,1fr) 80px 72px}.col-date{display:none}.row-acts{opacity:1}.row-acts .act:not([data-act]){display:none}.drive-btn .drive-name,.search kbd{display:none}}@media(max-width:600px){.container,.topbar-inner{padding-left:12px;padding-right:12px}.brand-name{display:none}.list-head,.row{grid-template-columns:22px minmax(0,1fr) 40px;gap:8px}.list-head .col-size,.row .col-size{display:none}.toolbar .filter{max-width:none;flex-basis:100%}.toolbar-right{width:100%;justify-content:space-between}.count{display:none}.listing.grid #items{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.tile-acts{opacity:1}.viewer-head{padding:14px}.viewer-actions{width:100%}.viewer-actions .btn-primary{flex:1}.audio{flex-direction:column;text-align:center}.pdf{height:70vh}}@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;transition-duration:.01ms!important}}\\n\"}; // embedded UI, built 2026-12-05\nconst dev_mode = env('GDI_ENV', environment) !== 'production';\n\nconst FOLDER_MIME = 'application/vnd.google-apps.folder';\nconst DRIVE_API = 'https://www.googleapis.com/drive/v3';\nconst TOKEN_URL = 'https://oauth2.googleapis.com/token';\nconst LIST_FIELDS = 'nextPageToken, files(id, name, mimeType, size, modifiedTime, driveId, fileExtension, hasThumbnail)';\nconst ITEM_FIELDS = 'id, name, mimeType, size, modifiedTime, createdTime, driveId, fileExtension, parents, hasThumbnail';\nconst HIDDEN_MIME = ['application/vnd.google-apps.shortcut', 'application/vnd.google-apps.form', 'application/vnd.google-apps.site'];\nconst HIDDEN_Q = HIDDEN_MIME.map(m => `mimeType != '${m}'`).join(' and ') + ` and name != '.password'`;\n\nconst GDOC_EXPORT_FORMATS = {\n  'application/vnd.google-apps.document': [\n    { label: 'PDF', mime: 'application/pdf', ext: 'pdf' },\n    { label: 'DOCX', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', ext: 'docx' },\n    { label: 'TXT', mime: 'text/plain', ext: 'txt' }],\n  'application/vnd.google-apps.spreadsheet': [\n    { label: 'PDF', mime: 'application/pdf', ext: 'pdf' },\n    { label: 'XLSX', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ext: 'xlsx' },\n    { label: 'CSV', mime: 'text/csv', ext: 'csv' }],\n  'application/vnd.google-apps.presentation': [\n    { label: 'PDF', mime: 'application/pdf', ext: 'pdf' },\n    { label: 'PPTX', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', ext: 'pptx' }],\n  'application/vnd.google-apps.drawing': [\n    { label: 'PNG', mime: 'image/png', ext: 'png' },\n    { label: 'PDF', mime: 'application/pdf', ext: 'pdf' }],\n};\n\n// ---------------------------------------------------------------------------\n// Small helpers\n// ---------------------------------------------------------------------------\nconst enc = new TextEncoder();\nconst dec = new TextDecoder();\nconst sleep = ms => new Promise(r => setTimeout(r, ms));\nconst qEsc = s => String(s).replace(/\\\\/g, '\\\\\\\\').replace(/'/g, \"\\\\'\");\nconst escHtml = s => String(s ?? '').replace(/[&<>\"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\nconst safeJSON = o => JSON.stringify(o).replace(/</g, '\\\\u003c').replace(/\\u2028/g, '\\\\u2028').replace(/\\u2029/g, '\\\\u2029');\nconst query = o => Object.entries(o).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&');\n\nfunction b64url(bytes) {\n  let s = '';\n  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);\n  return btoa(s).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');\n}\nfunction unb64url(str) {\n  const s = String(str).replace(/-/g, '+').replace(/_/g, '/');\n  const bin = atob(s + '==='.slice((s.length + 3) % 4));\n  const out = new Uint8Array(bin.length);\n  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);\n  return out;\n}\nconst hexToBytes = h => new Uint8Array(h.match(/../g).map(x => parseInt(x, 16)));\nconst bytesToHex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');\n\nfunction json(data, status = 200, extra = {}) {\n  return new Response(JSON.stringify(data), {\n    status,\n    headers: { 'Content-Type': 'application/json;charset=UTF-8', 'Access-Control-Allow-Origin': authConfig.cors_domain, ...extra },\n  });\n}\nfunction htmlResponse(body, status = 200, extra = {}) {\n  return new Response(body, { status, headers: { 'Content-Type': 'text/html;charset=UTF-8', ...extra } });\n}\nfunction redirect(location, extra = {}) {\n  return new Response(null, { status: 302, headers: { Location: location, ...extra } });\n}\nfunction getCookie(request, name) {\n  const m = (request.headers.get('Cookie') || '').match(new RegExp('(?:^|;\\\\s*)' + name + '=([^;]*)'));\n  return m ? m[1] : null;\n}\nconst clearSession = 'session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0';\n\nasync function fetchRetry(url, init, tries = 3) {\n  let res;\n  for (let i = 0; i < tries; i++) {\n    res = await fetch(url, init);\n    if (res.ok || (res.status < 500 && res.status !== 429)) return res;\n    await sleep(500 * (i + 1));\n  }\n  return res;\n}\n\n// ---------------------------------------------------------------------------\n// Crypto: AES-CBC + HMAC-SHA256 (encrypt-then-MAC). Every token we hand out is\n// authenticated, so tampered or forged values are rejected before decryption.\n// ---------------------------------------------------------------------------\nlet _keys;\nfunction keys() {\n  if (!_keys) _keys = (async () => {\n    const material = async (hex, label) => {\n      if (/^[0-9a-f]{64}$/i.test(hex)) return hexToBytes(hex);\n      if (hex) return new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(hex)));\n      // Derive a stable key from the Drive credentials when none is configured.\n      const seed = [label, authConfig.client_secret, authConfig.refresh_token, JSON.stringify(authConfig.service_account_json || '')].join('|');\n      return new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(seed)));\n    };\n    const aesRaw = await material(crypto_base_key, 'gdi-aes');\n    const macRaw = await material(hmac_base_key, 'gdi-mac');\n    return {\n      aes: await crypto.subtle.importKey('raw', aesRaw, 'AES-CBC', false, ['encrypt', 'decrypt']),\n      mac: await crypto.subtle.importKey('raw', macRaw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']),\n    };\n  })();\n  return _keys;\n}\n\nasync function seal(text) {\n  const k = await keys();\n  const iv = crypto.getRandomValues(new Uint8Array(16));\n  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, k.aes, enc.encode(text)));\n  const body = new Uint8Array(16 + ct.length);\n  body.set(iv); body.set(ct, 16);\n  const tag = new Uint8Array(await crypto.subtle.sign('HMAC', k.mac, body)).slice(0, 16);\n  const out = new Uint8Array(body.length + 16);\n  out.set(body); out.set(tag, body.length);\n  return b64url(out);\n}\n\nasync function unseal(token) {\n  if (!token || typeof token !== 'string' || token.length > 4096) throw new Error('bad token');\n  const k = await keys();\n  const raw = unb64url(token);\n  if (raw.length < 48) throw new Error('bad token');\n  const body = raw.slice(0, raw.length - 16);\n  const tag = raw.slice(raw.length - 16);\n  const expected = new Uint8Array(await crypto.subtle.sign('HMAC', k.mac, body)).slice(0, 16);\n  let diff = 0;\n  for (let i = 0; i < 16; i++) diff |= expected[i] ^ tag[i];\n  if (diff !== 0) throw new Error('bad token');\n  const pt = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: body.slice(0, 16) }, k.aes, body.slice(16));\n  return dec.decode(pt);\n}\n\nasync function macHex(text) {\n  const k = await keys();\n  return bytesToHex(new Uint8Array(await crypto.subtle.sign('HMAC', k.mac, enc.encode(text))));\n}\nasync function safeEqual(a, b) {\n  // Compare via HMAC so timing does not depend on where the strings differ.\n  const [x, y] = await Promise.all([macHex('cmp|' + a), macHex('cmp|' + b)]);\n  return x === y;\n}\n\n// Signed download link. The token carries file id, drive, expiry and (optionally) the client IP.\nasync function generateLink(file_id, drive_order, user_ip) {\n  const payload = { i: file_id, d: drive_order, e: Date.now() + 86400000 * authConfig.file_link_expiry };\n  if (authConfig.enable_ip_lock && user_ip) payload.p = user_ip;\n  return '/download.aspx?t=' + (await seal(JSON.stringify(payload)));\n}\n\n// ---------------------------------------------------------------------------\n// Sessions: cookie = sealed {u: username, e: expiry, n: nonce}\n// ---------------------------------------------------------------------------\nasync function createSession(username, user_ip) {\n  const nonce = b64url(crypto.getRandomValues(new Uint8Array(12)));\n  const exp = Date.now() + 86400000 * authConfig.login_days;\n  const token = await seal(JSON.stringify({ u: username, e: exp, n: nonce }));\n  if (authConfig.single_session) await ENV.put(username + '_session', nonce);\n  if (authConfig.ip_changed_action && user_ip) await ENV.put(username + '_ip', user_ip);\n  return `session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${86400 * authConfig.login_days}`;\n}\n\n// Returns { user } on success or { error } describing why the session is not valid.\nasync function readSession(request, user_ip) {\n  const token = getCookie(request, 'session');\n  if (!token) return { error: null };\n  let s;\n  try { s = JSON.parse(await unseal(token)); } catch (_) { return { error: 'Invalid session' }; }\n  if (!s || !s.u || !(s.e > Date.now())) return { error: 'Session expired' };\n  if (authConfig.single_session && (await ENV.get(s.u + '_session')) !== s.n) return { error: 'Signed in somewhere else' };\n  if (authConfig.ip_changed_action && user_ip && (await ENV.get(s.u + '_ip')) !== user_ip) return { error: 'IP changed, please sign in again' };\n  if (!(await findUser(s.u))) return { error: 'Account not found' };\n  return { user: s.u };\n}\n\nasync function findUser(username) {\n  if (!username) return null;\n  const db = String(authConfig.login_database).toLowerCase();\n  if (db === 'kv') {\n    const pw = await ENV.get(username);\n    return pw === null ? null : { username, password: pw };\n  }\n  if (db === 'd1') {\n    const row = await DB.prepare('SELECT username, password FROM users WHERE username = ?').bind(username).first();\n    return row || null;\n  }\n  return authConfig.users_list.find(u => u.username === username) || null;\n}\n\n// ---------------------------------------------------------------------------\n// Google OAuth access tokens (global creds + optional per-drive creds)\n// ---------------------------------------------------------------------------\nconst tokenCache = new Map();\n\nasync function accessTokenFor(creds) {\n  const key = creds.service_account ? 'sa:' + (creds.service_account_json?.client_email || '') : 'oauth:' + creds.client_id + ':' + (creds.refresh_token || '').slice(-12);\n  const hit = tokenCache.get(key);\n  if (hit && hit.expires > Date.now()) return hit.token;\n  let body;\n  if (creds.service_account && creds.service_account_json) {\n    body = { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: await serviceAccountJWT(creds.service_account_json) };\n  } else {\n    if (!creds.client_id || !creds.refresh_token) throw new Error('Drive credentials are missing. Set client_id, client_secret and refresh_token.');\n    body = { client_id: creds.client_id, client_secret: creds.client_secret, refresh_token: creds.refresh_token, grant_type: 'refresh_token' };\n  }\n  const res = await fetchRetry(TOKEN_URL, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: query(body) });\n  const data = await res.json().catch(() => ({}));\n  if (!res.ok || !data.access_token) throw new Error('Could not get a Google access token: ' + (data.error_description || data.error || res.status));\n  tokenCache.set(key, { token: data.access_token, expires: Date.now() + ((data.expires_in || 3600) - 120) * 1000 });\n  return data.access_token;\n}\n\nasync function serviceAccountJWT(sa) {\n  const iat = Math.floor(Date.now() / 1000);\n  const part = o => b64url(enc.encode(JSON.stringify(o)));\n  const unsigned = part({ alg: 'RS256', typ: 'JWT' }) + '.' + part({ iss: sa.client_email, scope: 'https://www.googleapis.com/auth/drive', aud: TOKEN_URL, exp: iat + 3600, iat });\n  const pem = sa.private_key.replace(/-----[^-]+-----/g, '').replace(/\\s+/g, '');\n  const der = Uint8Array.from(atob(pem), c => c.charCodeAt(0));\n  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);\n  const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, enc.encode(unsigned)));\n  return unsigned + '.' + b64url(sig);\n}\n\n// ---------------------------------------------------------------------------\n// Drive wrapper: one instance per configured root\n// ---------------------------------------------------------------------------\nclass GoogleDrive {\n  constructor(order) {\n    this.order = order;\n    this.root = authConfig.roots[order];\n    this.paths = new Map([['/', this.root.id]]);\n    this.files = new Map();\n    this.passwords = new Map();\n    const r = this.root;\n    this.creds = (r.client_id && r.client_secret && r.refresh_token) || (r.service_account && r.service_account_json) ? r : authConfig;\n  }\n\n  get isSharedDrive() { return this.root.type === 'shared_drive'; }\n\n  async headers(extra = {}) {\n    return { Authorization: 'Bearer ' + (await accessTokenFor(this.creds)), ...extra };\n  }\n\n  async api(path, params = {}, init = {}) {\n    const url = DRIVE_API + path + (Object.keys(params).length ? '?' + query(params) : '');\n    const res = await fetchRetry(url, { ...init, headers: await this.headers(init.headers) });\n    return res;\n  }\n\n  async apiJSON(path, params) {\n    const res = await this.api(path, params);\n    if (!res.ok) return null;\n    return res.json();\n  }\n\n  findItemById(id) {\n    return this.apiJSON('/files/' + encodeURIComponent(id), { fields: ITEM_FIELDS, supportsAllDrives: true });\n  }\n\n  async realRootId() {\n    if (!this._realRoot) this._realRoot = (await this.findItemById('root'))?.id || 'root';\n    return this._realRoot;\n  }\n\n  // Resolve \"/a/b/\" to a folder id, caching each level.\n  async findPathId(path) {\n    if (this.paths.has(path)) return this.paths.get(path);\n    let cur = '/';\n    let id = this.paths.get('/');\n    for (const name of path.replace(/^\\/+|\\/+$/g, '').split('/').filter(Boolean)) {\n      cur += name + '/';\n      if (!this.paths.has(cur)) {\n        const r = await this.apiJSON('/files', {\n          q: `'${qEsc(id)}' in parents and mimeType = '${FOLDER_MIME}' and name = '${qEsc(decodeURIComponent(name))}' and trashed = false`,\n          fields: 'files(id)', includeItemsFromAllDrives: true, supportsAllDrives: true, pageSize: 1,\n        });\n        const found = r?.files?.[0]?.id || null;\n        if (!found) return null; // do not cache misses: the folder may be created later\n        this.paths.set(cur, found);\n      }\n      id = this.paths.get(cur);\n    }\n    return id;\n  }\n\n  async getFile(path) {\n    if (this.files.has(path)) return this.files.get(path);\n    const parts = path.split('/');\n    const name = decodeURIComponent(parts.pop());\n    const parent = await this.findPathId(parts.join('/') + '/');\n    if (!parent) return null;\n    const r = await this.apiJSON('/files', {\n      q: `'${qEsc(parent)}' in parents and name = '${qEsc(name)}' and trashed = false and mimeType != 'application/vnd.google-apps.shortcut'`,\n      fields: 'files(id, name, mimeType, size, createdTime, modifiedTime, driveId, fileExtension, hasThumbnail)',\n      includeItemsFromAllDrives: true, supportsAllDrives: true, pageSize: 1,\n    });\n    const file = r?.files?.[0] || null;\n    if (file) this.files.set(path, file);\n    return file;\n  }\n\n  async listFolder(parent, page_token = null, page_index = 0) {\n    const empty = { nextPageToken: null, curPageIndex: page_index, data: { files: [] } };\n    if (!parent) return empty;\n    const r = await this.apiJSON('/files', {\n      q: `'${qEsc(parent)}' in parents and trashed = false and ${HIDDEN_Q}`,\n      orderBy: 'folder, name', fields: LIST_FIELDS, pageSize: authConfig.files_list_page_size,\n      pageToken: page_token || undefined, includeItemsFromAllDrives: true, supportsAllDrives: true,\n    });\n    if (!r) return empty;\n    return { nextPageToken: r.nextPageToken || null, curPageIndex: page_index, data: { files: r.files || [] } };\n  }\n\n  async listPath(path, page_token, page_index) {\n    return this.listFolder(await this.findPathId(path), page_token, page_index);\n  }\n\n  async folderPassword(path) {\n    if (this.passwords.has(path)) return this.passwords.get(path);\n    const file = await this.getFile(path + '.password');\n    let pw = null;\n    if (file) {\n      const res = await this.api('/files/' + file.id, { alt: 'media', supportsAllDrives: true });\n      pw = res.ok ? (await res.text()).trim() : null;\n    }\n    this.passwords.set(path, pw);\n    return pw;\n  }\n\n  async search(keyword, page_token = null, page_index = 0) {\n    const words = String(keyword || '').replace(/(!=)|['\"=<>/\\\\:]/g, '').replace(/[,，|(){}]/g, ' ').trim().split(/\\s+/).filter(Boolean);\n    if (!words.length) return { nextPageToken: null, curPageIndex: page_index, data: { files: [] } };\n    const params = { includeItemsFromAllDrives: true, supportsAllDrives: true };\n    if (authConfig.search_all_drives) params.corpora = 'allDrives';\n    else if (this.isSharedDrive) { params.corpora = 'drive'; params.driveId = this.root.id; }\n    else { params.corpora = 'user'; delete params.includeItemsFromAllDrives; }\n    Object.assign(params, {\n      q: `trashed = false and ${HIDDEN_Q} and (${words.map(w => `name contains '${w}'`).join(' and ')})`,\n      fields: LIST_FIELDS, pageSize: authConfig.search_result_list_page_size, orderBy: 'folder, name',\n      pageToken: page_token || undefined,\n    });\n    const r = await this.apiJSON('/files', params);\n    return { nextPageToken: r?.nextPageToken || null, curPageIndex: page_index, data: { files: r?.files || [] } };\n  }\n\n  // Walk up the parent chain until we meet a configured root. Returns [path, driveOrder] or null.\n  async findPathById(id) {\n    const top = this.isSharedDrive ? this.root.id : await this.realRootId();\n    const rootIds = authConfig.roots.map(r => r.id);\n    const chain = [];\n    let item = await this.findItemById(id);\n    if (!item) return null;\n    chain.push(item);\n    for (let depth = 0; depth < 64; depth++) {\n      const parent = item.parents?.[0];\n      if (!parent) return null;\n      let idx = rootIds.indexOf(parent);\n      if (idx < 0 && parent === top) idx = this.order;\n      if (idx >= 0) {\n        const names = chain.map(f => encodeURIComponent(f.name)).reverse();\n        let path = '/' + names.join('/');\n        if (chain[0].mimeType === FOLDER_MIME) path += '/';\n        return [path, idx];\n      }\n      item = await this.findItemById(parent);\n      if (!item) return null;\n      chain.push(item);\n    }\n    return null;\n  }\n}\n\nlet gds = null;\nfunction drives() {\n  if (!gds) gds = authConfig.roots.map((_, i) => new GoogleDrive(i));\n  return gds;\n}\n\n// ---------------------------------------------------------------------------\n// Turn raw Drive file objects into client-safe ones (ids sealed, links signed)\n// ---------------------------------------------------------------------------\nasync function publicFile(file, gd, user_ip, extra = {}) {\n  // eslint-disable-next-line no-unused-vars -- driveId and parents are left out on purpose\n  const { id, driveId, parents, ...rest } = file;\n  const out = { ...rest, id: await seal(id + '|' + gd.order), ...extra };\n  if (file.mimeType !== FOLDER_MIME) out.link = await generateLink(id, gd.order, user_ip);\n  return out;\n}\n\nasync function openId(token) {\n  const [id, order] = (await unseal(token)).split('|');\n  return { id, order: Number(order) || 0 };\n}\n\n// ---------------------------------------------------------------------------\n// HTML\n// ---------------------------------------------------------------------------\nconst DEFAULT_FAVICON = \"data:image/svg+xml,\" + encodeURIComponent('<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"8\" fill=\"#6366f1\"/><path d=\"M8 11.5A2.5 2.5 0 0 1 10.5 9h4l2 2.5h5A2.5 2.5 0 0 1 24 14v6.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 8 20.5z\" fill=\"#fff\"/></svg>');\n\nfunction assetUrl(kind) {\n  return `/__gdi/${GDI_ASSETS ? GDI_ASSETS.hash : 'dev'}/app.${kind}`;\n}\n\nfunction themeBoot() {\n  return `<script>(function(){try{var u=localStorage.getItem('gdi-theme'),t=(u==='dark'||u==='light')?u:String(${safeJSON(uiConfig.theme || 'auto')}).toLowerCase();if(['dark','darkly','cyborg','slate','solar','superhero','vapor','quartz'].indexOf(t)>=0)t='dark';else if(t!=='auto')t='light';if(t==='auto')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;document.documentElement.style.setProperty('--accent',${safeJSON(uiConfig.accent_color || '#6366f1')});}catch(e){}})();</script>`;\n}\n\nfunction head(title) {\n  return `<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n<meta name=\"robots\" content=\"noindex,nofollow\"><meta name=\"color-scheme\" content=\"dark light\">\n<title>${escHtml(title)}</title><link rel=\"icon\" href=\"${escHtml(uiConfig.favicon || DEFAULT_FAVICON)}\">\n${themeBoot()}<link rel=\"stylesheet\" href=\"${assetUrl('css')}\">`;\n}\n\nfunction shell(model = {}, extra = {}) {\n  // Date at startup is frozen at 1970 in Workers, so resolve the year per request.\n  const year = Number(uiConfig.copyright_year) > 1970 ? uiConfig.copyright_year : new Date().getFullYear();\n  const boot = {\n    ui: { ...uiConfig, copyright_year: year }, player: player_config, version: GDI_VERSION, siteName: authConfig.siteName,\n    drives: authConfig.roots.map(r => r.name), login: !!authConfig.enable_login, model, ...extra,\n  };\n  return `${head(authConfig.siteName)}\n<script>window.__GDI=${safeJSON(boot)};</script>\n<script defer src=\"${assetUrl('js')}\"></script></head>\n<body><div id=\"app\"></div><noscript>This site needs JavaScript.</noscript></body></html>`;\n}\n\nfunction loginPage(error = '') {\n  const google = authConfig.enable_social_login && authConfig.google_client_id_for_login;\n  return `${head('Sign in · ' + authConfig.siteName)}</head><body class=\"auth\">\n<main class=\"auth-card\">\n  <div class=\"auth-brand\"><span class=\"brand-mark\"></span><h1>${escHtml(authConfig.siteName)}</h1><p>Sign in to continue</p></div>\n  <div id=\"err\" class=\"alert alert-error\"${error ? '' : ' hidden'}>${escHtml(error)}</div>\n  <form id=\"f\" class=\"stack\">\n    <label class=\"field\"><span>Username</span><input name=\"username\" autocomplete=\"username\" required autofocus></label>\n    <label class=\"field\"><span>Password</span><input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>\n    <button class=\"btn btn-primary btn-block\" id=\"b\">Sign in</button>\n  </form>\n  ${google ? `<div class=\"divider\"><span>or</span></div><a class=\"btn btn-block\" href=\"/google_login\">Continue with Google</a>` : ''}\n</main>\n<script>\nvar q=new URLSearchParams(location.search).get('error'),e=document.getElementById('err');if(q){e.textContent=q;e.hidden=false}\ndocument.getElementById('f').onsubmit=function(ev){ev.preventDefault();var b=document.getElementById('b');b.disabled=true;b.textContent='Signing in…';\nfetch('/login',{method:'POST',body:new URLSearchParams(new FormData(this))}).then(function(r){return r.json()}).then(function(d){\nif(d.ok){location.href=d.redirect||'/';return}e.textContent=d.message||'Sign in failed';e.hidden=false;b.disabled=false;b.textContent='Sign in'})\n.catch(function(){e.textContent='Network error';e.hidden=false;b.disabled=false;b.textContent='Sign in'})};\n</script></body></html>`;\n}\n\nfunction messagePage(title, message, status = 200, action = '') {\n  return htmlResponse(`${head(title)}</head><body class=\"auth\"><main class=\"auth-card center\">\n<h1>${escHtml(title)}</h1><p class=\"muted\">${escHtml(message)}</p>${action}</main></body></html>`, status);\n}\n\n// ---------------------------------------------------------------------------\n// Downloads\n// ---------------------------------------------------------------------------\nasync function download(gd, id, request, inline, exportFmt) {\n  const dlDomains = domains_for_dl.filter(Boolean);\n  if (uiConfig.second_domain_for_dl === true && dlDomains.length && !dlDomains.some(d => request.url.startsWith(d))) {\n    return messagePage('Downloads disabled', 'Downloads are served from another domain. Use the download button on the file page.', 403);\n  }\n  const file = await gd.findItemById(id);\n  if (!file) return messagePage('Not found', 'This file does not exist or is no longer shared.', 404);\n  const cors = authConfig.enable_cors_file_down ? { 'Access-Control-Allow-Origin': '*' } : {};\n  const disposition = name => (inline ? 'inline' : 'attachment') + `; filename*=UTF-8''${encodeURIComponent(name)}`;\n\n  const formats = GDOC_EXPORT_FORMATS[file.mimeType];\n  if (formats) {\n    const fmt = formats.find(f => f.ext === exportFmt) || formats[0];\n    const res = await gd.api(`/files/${id}/export`, { mimeType: fmt.mime });\n    if (!res.ok) return new Response(await res.text(), { status: res.status });\n    return new Response(res.body, { headers: { 'Content-Type': fmt.mime, 'Content-Disposition': disposition(`${file.name}.${fmt.ext}`), ...cors } });\n  }\n\n  const range = request.headers.get('Range');\n  const res = await gd.api(`/files/${id}`, { alt: 'media', supportsAllDrives: true }, { headers: range ? { Range: range } : {} });\n  if (!res.ok) {\n    if (res.status === 404) return messagePage('Not found', 'This file does not exist or is no longer shared.', 404);\n    if (res.status === 403) return messagePage('Download limit reached', 'Google is limiting downloads of this file right now. Try again later.', 403);\n    return new Response(await res.text(), { status: res.status });\n  }\n  const headers = new Headers(res.headers);\n  headers.set('Content-Disposition', disposition(file.name));\n  headers.set('Accept-Ranges', 'bytes');\n  headers.delete('Set-Cookie');\n  for (const [k, v] of Object.entries(cors)) headers.set(k, v);\n  return new Response(res.body, { status: res.status, headers });\n}\n\nasync function thumbnail(gd, id, request) {\n  const cache = caches.default;\n  const cacheKey = new Request(new URL(request.url).origin + '/__thumb/' + gd.order + '/' + id);\n  const hit = await cache.match(cacheKey);\n  if (hit) return hit;\n  const meta = await gd.apiJSON('/files/' + id, { fields: 'thumbnailLink', supportsAllDrives: true });\n  if (!meta?.thumbnailLink) return new Response(null, { status: 404 });\n  const img = await fetch(meta.thumbnailLink.replace(/=s\\d+$/, '=s400'), { headers: await gd.headers() });\n  if (!img.ok) return new Response(null, { status: 404 });\n  const out = new Response(img.body, { headers: { 'Content-Type': img.headers.get('Content-Type') || 'image/jpeg', 'Cache-Control': 'private, max-age=86400' } });\n  await cache.put(cacheKey, out.clone()).catch(() => {});\n  return out;\n}\n\n// ---------------------------------------------------------------------------\n// Request handling\n// ---------------------------------------------------------------------------\nasync function handleRequest(request) {\n  const url = new URL(request.url);\n  const path = url.pathname;\n  const user_ip = request.headers.get('CF-Connecting-IP') || '';\n  const method = request.method;\n\n  // Static UI assets (embedded at build time)\n  if (path.startsWith('/__gdi/')) {\n    if (!GDI_ASSETS) return new Response('UI not built. Run \"npm run build\" (wrangler dev does this for you).', { status: 500 });\n    const isJs = path.endsWith('.js');\n    return new Response(isJs ? GDI_ASSETS.js : GDI_ASSETS.css, {\n      headers: { 'Content-Type': isJs ? 'application/javascript;charset=UTF-8' : 'text/css;charset=UTF-8', 'Cache-Control': 'public, max-age=31536000, immutable' },\n    });\n  }\n  // Older versions registered a service worker; replace it with one that removes itself.\n  if (path === '/sw.js') {\n    return new Response(\"self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.registration.unregister().then(()=>self.clients.matchAll()).then(c=>c.forEach(x=>x.navigate(x.url)))));\", { headers: { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-store' } });\n  }\n  if (path === '/favicon.ico') return redirect(uiConfig.favicon || DEFAULT_FAVICON);\n\n  // Region / ASN blocking\n  const region = (request.headers.get('cf-ipcountry') || '').toUpperCase();\n  if ((region && blocked_region.includes(region)) || (request.cf?.asn && blocked_asn.includes(request.cf.asn))) {\n    return messagePage('Access denied', 'This site is not available in your region.', 403);\n  }\n\n  if (path === '/logout') return redirect(authConfig.enable_login ? '/login' : '/', { 'Set-Cookie': clearSession });\n\n  // ---- Authentication ----\n  if (authConfig.enable_login) {\n    if (path === '/login' && method === 'POST') {\n      const form = await request.formData();\n      const username = String(form.get('username') || '').trim();\n      const password = String(form.get('password') || '');\n      const user = await findUser(username);\n      const ok = !!user && !!user.password && (await safeEqual(String(user.password), password));\n      if (!ok) return json({ ok: false, message: 'Invalid username or password.' });\n      return json({ ok: true, redirect: '/' }, 200, { 'Set-Cookie': await createSession(username, user_ip) });\n    }\n    if (path === '/google_login' && authConfig.enable_social_login) {\n      const state = b64url(crypto.getRandomValues(new Uint8Array(16)));\n      const params = query({\n        client_id: authConfig.google_client_id_for_login, redirect_uri: (authConfig.redirect_domain || url.origin) + '/google_callback',\n        response_type: 'code', scope: 'openid email', state, prompt: 'select_account',\n      });\n      return redirect('https://accounts.google.com/o/oauth2/v2/auth?' + params, { 'Set-Cookie': `gdi_state=${state}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600` });\n    }\n    if (path === '/google_callback' && authConfig.enable_social_login) {\n      const state = url.searchParams.get('state');\n      if (!state || state !== getCookie(request, 'gdi_state')) return redirect('/login?error=' + encodeURIComponent('Sign-in expired, please try again'));\n      const res = await fetch(TOKEN_URL, {\n        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },\n        body: query({\n          code: url.searchParams.get('code') || '', client_id: authConfig.google_client_id_for_login, client_secret: authConfig.google_client_secret_for_login,\n          redirect_uri: (authConfig.redirect_domain || url.origin) + '/google_callback', grant_type: 'authorization_code',\n        }),\n      });\n      const data = await res.json().catch(() => ({}));\n      let claims = {};\n      try { claims = JSON.parse(dec.decode(unb64url(data.id_token.split('.')[1]))); } catch (_) { /* handled below */ }\n      if (!res.ok || claims.aud !== authConfig.google_client_id_for_login || !claims.email_verified || !(await findUser(claims.email))) {\n        return redirect('/login?error=' + encodeURIComponent('This Google account is not allowed'), { 'Set-Cookie': clearSession });\n      }\n      const headers = new Headers({ Location: '/' });\n      headers.append('Set-Cookie', await createSession(claims.email, user_ip));\n      headers.append('Set-Cookie', 'gdi_state=; Path=/; Max-Age=0');\n      return new Response(null, { status: 302, headers });\n    }\n    const anonymousDownload = path === '/download.aspx' && !authConfig.disable_anonymous_download;\n    if (!anonymousDownload) {\n      const s = await readSession(request, user_ip);\n      if (!s.user) {\n        if (method === 'POST') return json({ ok: false, error: { code: 401, message: s.error || 'Please sign in.' } }, 401);\n        if (path === '/login' || !s.error) return htmlResponse(loginPage(), 401, s.error ? { 'Set-Cookie': clearSession } : {});\n        return redirect('/login?error=' + encodeURIComponent(s.error), { 'Set-Cookie': clearSession });\n      }\n      if (path === '/login') return redirect('/');\n    }\n  } else if (path === '/login') {\n    return redirect('/');\n  }\n\n  const gdList = drives();\n\n  // ---- Signed downloads ----\n  if (path === '/download.aspx') {\n    let p;\n    try { p = JSON.parse(await unseal(url.searchParams.get('t'))); } catch (_) { return messagePage('Invalid link', 'This download link is not valid.', 400); }\n    if (!(p.e > Date.now())) return messagePage('Link expired', 'This download link has expired. Open the file page again to get a new one.', 410);\n    if (p.p && p.p !== user_ip) return messagePage('Link locked', 'This download link only works on the network it was created on.', 403);\n    const gd = gdList[p.d] || gdList[0];\n    if (url.searchParams.get('thumb') === '1') return thumbnail(gd, p.i, request);\n    return download(gd, p.i, request, url.searchParams.get('inline') === 'true', url.searchParams.get('fmt'));\n  }\n\n  // ---- ID lookups: /?driveid=ID and /findpath?id=ID ----\n  const lookupId = path === '/' ? url.searchParams.get('driveid') : path === '/findpath' ? url.searchParams.get('id') : null;\n  if (lookupId) {\n    const view = (url.searchParams.get('view') || 'false') === 'true';\n    for (const gd of gdList) {\n      const found = await gd.findPathById(lookupId).catch(() => null);\n      if (found) return redirect(`/${found[1]}:${found[0]}${view ? '?a=view' : ''}`);\n    }\n    if (await gdList[0].findItemById(lookupId)) return redirect('/fallback?id=' + encodeURIComponent(await seal(lookupId + '|0')) + (view ? '&a=view' : ''));\n    return messagePage('Not found', 'No file with that ID is shared here.', 404);\n  }\n\n  if (path === '/') return htmlResponse(shell({ page: 'home' }));\n  if (path === '/fallback') return htmlResponse(shell({ page: 'fallback' }));\n\n  if (authConfig.direct_link_protection) {\n    const referer = request.headers.get('Referer');\n    if (!referer || new URL(referer).hostname !== url.hostname) {\n      return messagePage('Direct link', 'Open this link from the site to continue.', 401, `<a class=\"btn btn-primary\" href=\"${escHtml(url.href)}\">Continue</a>`);\n    }\n  }\n\n  // ---- Drive routes: /N:command and /N:/path ----\n  const m = path.match(/^\\/(\\d+):(.*)$/);\n  if (!m) return redirect('/');\n  const gd = gdList[Number(m[1])];\n  if (!gd) return redirect('/');\n  const rest = m[2];\n\n  if (!rest.startsWith('/')) {\n    const command = rest.split('/')[0];\n    if (command === 'search') {\n      if (method !== 'POST') return htmlResponse(shell({ page: 'search', q: url.searchParams.get('q') || '' }, { current: gd.order }));\n      const body = await request.json().catch(() => ({}));\n      const result = await gd.search(body.q, body.page_token, Number(body.page_index) || 0);\n      const rootIds = authConfig.roots.map(r => r.id);\n      result.data.files = await Promise.all(result.data.files.map(f => {\n        // rootIdx: >=0 file lives in that configured shared drive, -1 My Drive (walk parents), -2 unknown shared drive\n        const rootIdx = f.driveId ? (rootIds.includes(f.driveId) ? rootIds.indexOf(f.driveId) : -2) : -1;\n        return publicFile(f, gd, user_ip, { rootIdx });\n      }));\n      return json(result);\n    }\n    if (command === 'id2path' && method === 'POST') {\n      try {\n        const body = await request.json();\n        const ref = await openId(body.id);\n        const found = await (gdList[ref.order] || gd).findPathById(ref.id);\n        return found ? json({ path: `/${found[1]}:${found[0]}` }) : json({ path: null }, 404);\n      } catch (_) {\n        return json({ path: null, message: 'Invalid ID' }, 400);\n      }\n    }\n    if (command === 'fallback' && method === 'POST') {\n      const body = await request.json().catch(() => ({}));\n      let ref;\n      try { ref = await openId(body.id); } catch (_) { return json({ error: { message: 'Invalid ID' } }, 400); }\n      const fgd = gdList[ref.order] || gd;\n      if (body.type === 'folder') {\n        const result = await fgd.listFolder(ref.id, body.page_token, Number(body.page_index) || 0);\n        result.data.files = await Promise.all(result.data.files.map(f => publicFile(f, fgd, user_ip)));\n        return json(result);\n      }\n      const item = await fgd.findItemById(ref.id);\n      if (!item) return json({ error: { message: 'File not found' } }, 404);\n      return json(await publicFile(item, fgd, user_ip));\n    }\n    if (command === 'quota' && method === 'GET') {\n      const r = await gd.apiJSON('/about', { fields: 'storageQuota' });\n      return r ? json(r) : json({ error: 'Failed to fetch quota' }, 502);\n    }\n    return redirect(`/${gd.order}:/`);\n  }\n\n  const filePath = rest;\n\n  if (method === 'POST') {\n    const body = await request.json().catch(() => ({}));\n    if (filePath.endsWith('/')) {\n      if (authConfig.enable_password_file_verify) {\n        const pw = await gd.folderPassword(filePath);\n        if (pw && !(await safeEqual(pw, String(body.password || '')))) return json({ error: { code: 401, message: 'Password required' } });\n      }\n      const result = await gd.listPath(filePath, body.page_token, Number(body.page_index) || 0);\n      result.data.files = await Promise.all(result.data.files.map(f => publicFile(f, gd, user_ip)));\n      return json(result);\n    }\n    const file = await gd.getFile(filePath);\n    if (!file) return json({ error: { message: 'File not found' } }, 404);\n    return json(await publicFile(file, gd, user_ip));\n  }\n\n  if (filePath.endsWith('/') || url.searchParams.has('a')) {\n    return htmlResponse(shell({ page: filePath.endsWith('/') ? 'list' : 'file' }, { current: gd.order }));\n  }\n\n  // Direct path download, e.g. /0:/Movies/file.mp4\n  if (gd.root.protect_file_link && authConfig.enable_login) {\n    const s = await readSession(request, user_ip);\n    if (!s.user) return htmlResponse(loginPage(), 401);\n  }\n  const file = await gd.getFile(filePath);\n  if (!file) return messagePage('Not found', 'This file does not exist.', 404);\n  return download(gd, file.id, request, url.searchParams.get('inline') === 'true', url.searchParams.get('fmt'));\n}\n\naddEventListener('fetch', event => {\n  event.respondWith(\n    handleRequest(event.request).catch(err => {\n      console.error(err && err.stack ? err.stack : err);\n      const msg = dev_mode ? String(err && err.message) : 'Something went wrong. Please try again.';\n      if (event.request.method === 'POST') return json({ error: { message: msg } }, 500);\n      return messagePage('Server error', msg, 500);\n    })\n  );\n});\n";
+// Fallback for an unbuilt generator: a URL serving a built dist/worker.js (TEMPLATE_URL variable).
+const WORKER_JS_URL = (typeof TEMPLATE_URL !== 'undefined' && TEMPLATE_URL) || '';
+
+// Every configurable option of the worker. The form is built from this list and
+// handleGenerate() validates against it, so the two can never drift apart.
+//   k: key   t: where it goes (auth = authConfig, ui = uiConfig, player = player_config, const = top-level constant)
+//   s: form section   type: bool | number | text | select | color | regions | asns | urls
+const OPTIONS = [
+  // Security & access
+  { k: 'search_all_drives', t: 'auth', s: 'access', type: 'bool', d: true, label: 'Search all drives', help: 'Search every drive the account can see, not only the current one.' },
+  { k: 'direct_link_protection', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Direct link protection', help: 'Only allow downloads that are opened from this site\'s pages.' },
+  { k: 'disable_anonymous_download', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Require sign-in for downloads', help: 'Download links also need a login session (when login is on).' },
+  { k: 'enable_ip_lock', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Lock download links to IP', help: 'A link only works from the IP address that opened the page.' },
+  { k: 'enable_password_file_verify', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Folder passwords (.password files)', help: 'Folders that contain a .password file ask for that password.' },
+  { k: 'enable_cors_file_down', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Allow cross-site downloads (CORS)', help: 'Lets other websites fetch your files directly.' },
+  { k: 'file_link_expiry', t: 'auth', s: 'access', type: 'number', d: 7, min: 1, max: 365, label: 'Download link lifetime (days)' },
+  { k: 'cors_domain', t: 'auth', s: 'access', type: 'text', d: '*', label: 'API CORS origin', placeholder: '*', help: '* allows any site, or enter your own origin.' },
+  { k: 'blocked_region', t: 'const', s: 'access', type: 'regions', d: '', label: 'Blocked countries', placeholder: 'e.g. IN, US', help: 'Two-letter country codes, separated by commas.' },
+  { k: 'blocked_asn', t: 'const', s: 'access', type: 'asns', d: '', label: 'Blocked networks (ASN)', placeholder: 'e.g. 16509, 14618', help: 'Autonomous system numbers, separated by commas.' },
+  // Login (shown inside the login section)
+  { k: 'login_database', t: 'auth', s: 'login', type: 'select', d: 'Local', label: 'User database', options: [['Local', 'Users listed below'], ['KV', 'Cloudflare KV (needs ENV binding)'], ['D1', 'Cloudflare D1 (needs DB binding)']] },
+  { k: 'single_session', t: 'auth', s: 'login', type: 'bool', d: false, label: 'One session per user', help: 'Signing in elsewhere signs out the old session. Needs the ENV KV binding.' },
+  { k: 'ip_changed_action', t: 'auth', s: 'login', type: 'bool', d: false, label: 'Sign out when IP changes', help: 'Needs the ENV KV binding.' },
+  { k: 'show_logout_button', t: 'ui', s: 'login', type: 'bool', d: true, label: 'Show sign-out button' },
+  // Listing & downloads
+  { k: 'files_list_page_size', t: 'auth', s: 'downloads', type: 'number', d: 100, min: 10, max: 1000, label: 'Files per page' },
+  { k: 'search_result_list_page_size', t: 'auth', s: 'downloads', type: 'number', d: 100, min: 10, max: 1000, label: 'Search results per page' },
+  { k: 'domains_for_dl', t: 'const', s: 'downloads', type: 'urls', d: '', label: 'Download domains', wide: true, placeholder: 'https://dl1.example.workers.dev\nhttps://dl2.example.workers.dev', help: 'One per line. Downloads and streams go through these Workers (deploy this same code on each). Leave empty to serve downloads from this site.' },
+  // Branding
+  { k: 'company_name', t: 'ui', s: 'branding', type: 'text', d: '', label: 'Footer name', placeholder: 'Defaults to the site name' },
+  { k: 'company_link', t: 'ui', s: 'branding', type: 'text', d: '', label: 'Footer link', placeholder: 'https://example.com' },
+  { k: 'contact_link', t: 'ui', s: 'branding', type: 'text', d: '', label: 'Contact link', placeholder: 'https://t.me/yourname', help: 'Adds a contact button to the top bar.' },
+  { k: 'logo_image', t: 'ui', s: 'branding', type: 'bool', d: false, label: 'Logo is an image', help: 'On: the logo field is an image URL. Off: it is text.' },
+  { k: 'logo_link_name', t: 'ui', s: 'branding', type: 'text', d: '', label: 'Logo text or image URL', placeholder: 'Defaults to the site name' },
+  { k: 'logo_height', t: 'ui', s: 'branding', type: 'text', d: '28px', label: 'Logo height', placeholder: '28px' },
+  { k: 'logo_width', t: 'ui', s: 'branding', type: 'text', d: '', label: 'Logo width', placeholder: 'auto' },
+  { k: 'favicon', t: 'ui', s: 'branding', type: 'text', d: '', label: 'Favicon URL', placeholder: 'Built-in icon if empty' },
+  { k: 'poster', t: 'ui', s: 'branding', type: 'text', d: '', label: 'Default video poster URL', placeholder: 'Optional' },
+  { k: 'audioposter', t: 'ui', s: 'branding', type: 'text', d: '', label: 'Default audio cover URL', placeholder: 'Optional' },
+  // Look & behaviour
+  { k: 'theme', t: 'ui', s: 'ui', type: 'select', d: 'auto', label: 'Theme', options: [['auto', 'Auto (follow device)'], ['dark', 'Dark'], ['light', 'Light']] },
+  { k: 'accent_color', t: 'ui', s: 'ui', type: 'color', d: '#6366f1', label: 'Accent colour' },
+  { k: 'default_view', t: 'ui', s: 'ui', type: 'select', d: 'list', label: 'Default view', options: [['list', 'List'], ['grid', 'Grid']] },
+  { k: 'display_size', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show file sizes' },
+  { k: 'display_time', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show modified dates' },
+  { k: 'display_download', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Download buttons in lists' },
+  { k: 'allow_selecting_files', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Select files to copy links' },
+  { k: 'render_head_md', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show HEAD.md above folders' },
+  { k: 'render_readme_md', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show README.md below folders' },
+  { k: 'fixed_header', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Sticky top bar' },
+  { k: 'fixed_footer', t: 'ui', s: 'ui', type: 'bool', d: false, label: 'Sticky footer' },
+  { k: 'hide_footer', t: 'ui', s: 'ui', type: 'bool', d: false, label: 'Hide footer' },
+  { k: 'credit', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show "Powered by GDI"' },
+  { k: 'show_quota', t: 'ui', s: 'ui', type: 'bool', d: false, label: 'Show storage quota bar' },
+  { k: 'debug_mode', t: 'ui', s: 'ui', type: 'bool', d: false, label: 'Debug panel', help: 'Shows a request log at the bottom of the page.' },
+  // Media
+  { k: 'player', t: 'player', s: 'player', type: 'select', d: 'artplayer', label: 'Video player', help: 'ArtPlayer has the most controls: subtitle switcher, speed, aspect ratio, PiP, screenshot and hotkeys.', options: [['artplayer', 'ArtPlayer (recommended)'], ['plyr', 'Plyr'], ['videojs', 'Video.js'], ['dplayer', 'DPlayer'], ['jwplayer', 'JW Player'], ['native', 'Browser built-in']] },
+  { k: 'subtitles', t: 'player', s: 'player', type: 'bool', d: true, label: 'Load subtitles from the folder', help: '.srt/.vtt/.ass files named like the video, e.g. Movie.en.srt and Movie.French.srt, become selectable tracks.' },
+  { k: 'remember_position', t: 'player', s: 'player', type: 'bool', d: true, label: 'Resume where the visitor stopped', help: 'Saved in the visitor\'s browser.' },
+  { k: 'artplayer_version', t: 'player', s: 'player', type: 'text', d: '5.4.0', label: 'ArtPlayer version' },
+  { k: 'plyr_io_version', t: 'player', s: 'player', type: 'text', d: '3.7.8', label: 'Plyr version' },
+  { k: 'videojs_version', t: 'player', s: 'player', type: 'text', d: '8.12.0', label: 'Video.js version' },
+  { k: 'jwplayer_version', t: 'player', s: 'player', type: 'text', d: '8.16.2', label: 'JW Player version' },
+  { k: 'disable_player', t: 'ui', s: 'player', type: 'bool', d: false, label: 'Turn off audio/video players' },
+  { k: 'disable_video_download', t: 'ui', s: 'player', type: 'bool', d: false, label: 'Hide download on video pages' },
+  { k: 'disable_audio_download', t: 'ui', s: 'player', type: 'bool', d: false, label: 'Hide download on audio pages' },
+];
+
+function cleanOption(spec, raw) {
+  const v = raw === undefined || raw === null ? spec.d : raw;
+  switch (spec.type) {
+    case 'bool': return typeof v === 'boolean' ? v : !!spec.d;
+    case 'number': {
+      const n = parseInt(v, 10);
+      return Number.isFinite(n) ? Math.min(spec.max, Math.max(spec.min, n)) : spec.d;
+    }
+    case 'select': return spec.options.some(o => o[0] === v) ? v : spec.d;
+    case 'color': return /^#[0-9a-f]{3,8}$/i.test(String(v)) ? String(v) : spec.d;
+    case 'regions': return String(v || '').split(/[\s,]+/).map(x => x.trim().toUpperCase()).filter(x => /^[A-Z]{2}$/.test(x));
+    case 'asns': return String(v || '').split(/[\s,]+/).map(x => parseInt(x.replace(/^AS/i, ''), 10)).filter(n => Number.isFinite(n) && n > 0);
+    case 'urls': return String(v || '').split(/[\s,]+/).map(x => x.trim().replace(/\/+$/, '')).filter(x => /^https?:\/\/[^\s"'`<>]+$/.test(x));
+    default: return String(v === undefined || v === null ? '' : v).trim().slice(0, 1000);
+  }
+}
+const TOKEN_URL = 'https://www.googleapis.com/oauth2/v4/token';
+
+addEventListener('fetch', event => {
+  event.respondWith(handleRequest(event.request));
+});
+
+async function handleRequest(request) {
+  const url = new URL(request.url);
+  if (request.method === 'OPTIONS') return new Response(null, { headers: corsHeaders() });
+  if (request.method === 'POST' && url.pathname === '/generate') return handleGenerate(request);
+  return servePage(request);
+}
+
+function corsHeaders() {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  };
+}
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...corsHeaders() },
+  });
+}
+
+// ── SA JWT generation (mirrors main worker.js JSONWebToken logic) ──
+async function generateSAJWT(saJson) {
+  const iat = Math.floor(Date.now() / 1000);
+  const header = { alg: 'RS256', typ: 'JWT' };
+  const payload = {
+    iss: saJson.client_email,
+    scope: 'https://www.googleapis.com/auth/drive',
+    aud: 'https://oauth2.googleapis.com/token',
+    exp: iat + 3600,
+    iat,
+  };
+  const toB64Url = s => s.replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+  const encH = toB64Url(btoa(JSON.stringify(header)));
+  const encP = toB64Url(btoa(JSON.stringify(payload)));
+  const pemLines = saJson.private_key.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('---')).join('');
+  const der = Uint8Array.from(atob(pemLines), c => c.charCodeAt(0)).buffer;
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(encH + '.' + encP));
+  return encH + '.' + encP + '.' + toB64Url(btoa(String.fromCharCode(...new Uint8Array(sig))));
+}
+
+async function getAccessTokenForDetection(authMethod, clientId, clientSecret, refreshToken, saParsed) {
+  if (authMethod === 'service_account') {
+    const jwt = await generateSAJWT(saParsed);
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt }),
+    });
+    const d = await r.json();
+    return d.access_token || null;
+  }
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: 'refresh_token' }),
+  });
+  const d = await r.json();
+  return d.access_token || null;
+}
+
+// Returns { id, type } where type is "root" | "folder" | "shared_drive"
+// If id is "root", resolves it to the real root folder ID.
+async function detectRootEntry(id, accessToken) {
+  const h = { Authorization: 'Bearer ' + accessToken };
+  if (id === 'root') {
+    const r = await fetch('https://www.googleapis.com/drive/v3/files/root?fields=id', { headers: h });
+    if (r.ok) {
+      const d = await r.json();
+      return { id: d.id, type: 'root' };
+    }
+    return { id, type: 'root' };
+  }
+  // Check if it's a Shared Drive
+  const r = await fetch(`https://www.googleapis.com/drive/v3/drives/${id}`, { headers: h });
+  if (r.ok) return { id, type: 'shared_drive' };
+  // Otherwise it's a user-drive folder
+  return { id, type: 'folder' };
+}
+
+// Generates the worker code. Runs in the generator worker and, for the
+// GitHub Pages build, in the browser (no server needed).
+async function handleGenerate(request) {
+  let body;
+  try { body = await request.json(); } catch (_) { return { error: 'Invalid request body.' }; }
+  const data = await generateWorker(body);
+  return json(data, data.error ? (data.status || 400) : 200);
+}
+
+async function generateWorker(body) {
+  try {
+    const { client_id, client_secret, auth_code, refresh_token: directToken, auth_method, service_account_json } = body;
+
+    const isSA = auth_method === 'service_account';
+    let refresh_token = '';
+    let sa_parsed = null;
+
+    if (isSA) {
+      // Service Account — no token exchange needed
+      if (!service_account_json) return { error: 'Service Account JSON is required.' };
+      try {
+        sa_parsed = typeof service_account_json === 'string' ? JSON.parse(service_account_json) : service_account_json;
+      } catch (e) {
+        return { error: 'Invalid Service Account JSON. Make sure you pasted the full contents of the key file.' };
+      }
+    } else {
+      // OAuth — exchange auth code or use direct refresh token
+      if (!client_id || !client_secret) return { error: 'Client ID and Client Secret are required.' };
+      refresh_token = directToken || '';
+      if (!refresh_token) {
+        if (!auth_code) return { error: 'Auth code or refresh token is required.' };
+        const tokenResp = await fetch(TOKEN_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            code: auth_code,
+            client_id,
+            client_secret,
+            redirect_uri: 'http://localhost',
+            grant_type: 'authorization_code',
+          }),
+        });
+        const tokenData = await tokenResp.json();
+        if (tokenData.error) return { error: tokenData.error_description || tokenData.error };
+        if (!tokenData.refresh_token) return { error: 'No refresh_token received. Make sure you use a fresh auth code — each code can only be used once.' };
+        refresh_token = tokenData.refresh_token;
+      }
+    }
+
+    // Worker template: embedded at build time, or fetched from TEMPLATE_URL
+    let code = WORKER_TEMPLATE;
+    if (!code) {
+      if (!WORKER_JS_URL) return { ...{ error: 'No worker template. Build the generator with "npm run build" or set TEMPLATE_URL.' }, status: 500 };
+      const templateResp = await fetch(WORKER_JS_URL);
+      if (!templateResp.ok) return { ...{ error: 'Failed to fetch worker template. Try again in a moment.' }, status: 500 };
+      code = await templateResp.text();
+    }
+
+    // Build roots and users
+    let roots = (body.roots || []).length > 0 ? body.roots : [{ id: 'root', name: 'My Drive', protect_file_link: false }];
+    const users = (body.users || []).filter(u => u.username).length > 0
+      ? body.users.filter(u => u.username)
+      : [{ username: 'admin', password: 'change-this' }];
+
+    // Auto-detect and embed type for each root using the user's credentials
+    try {
+      const accessToken = await getAccessTokenForDetection(
+        isSA ? 'service_account' : 'oauth',
+        body.client_id, body.client_secret, refresh_token, sa_parsed
+      );
+      if (accessToken) {
+        roots = await Promise.all(roots.map(async (root) => {
+          try {
+            const detected = await detectRootEntry(root.id, accessToken);
+            return { ...root, id: detected.id, type: detected.type };
+          } catch (_) {
+            return root;
+          }
+        }));
+      }
+    } catch (_) {}
+
+    // Normalize per-drive credentials: strip empty strings so they don't override global creds
+    roots = roots.map(r => {
+      const out = { id: r.id, name: r.name, protect_file_link: !!r.protect_file_link };
+      if (r.type) out.type = r.type;
+      // Per-drive OAuth
+      if (r.client_id && r.client_secret && r.refresh_token) {
+        out.client_id = r.client_id;
+        out.client_secret = r.client_secret;
+        out.refresh_token = r.refresh_token;
+      }
+      // Per-drive Service Account
+      if (r.service_account_json) {
+        try {
+          const saParsedDrive = typeof r.service_account_json === 'string' ? JSON.parse(r.service_account_json) : r.service_account_json;
+          out.service_account = true;
+          out.service_account_json = saParsedDrive;
+        } catch (_) {}
+      }
+      return out;
+    });
+
+    // Validate every option against the schema
+    const opts = {};
+    for (const spec of OPTIONS) opts[spec.k] = cleanOption(spec, (body.options || {})[spec.k]);
+    const pick = t => Object.fromEntries(OPTIONS.filter(o => o.t === t).map(o => [o.k, opts[o.k]]));
+
+    const authConfig = {
+      siteName: String(body.site_name || 'Google Drive Index').slice(0, 200),
+      client_id: isSA ? '' : (client_id || ''),
+      client_secret: isSA ? '' : (client_secret || ''),
+      refresh_token: isSA ? '' : refresh_token,
+      service_account: isSA,
+      service_account_json: '__RANDOMSA__',
+      ...pick('auth'),
+      enable_login: !!body.enable_login,
+      enable_signup: false,
+      enable_social_login: !!body.enable_social_login,
+      google_client_id_for_login: body.google_client_id_for_login || '',
+      google_client_secret_for_login: body.google_client_secret_for_login || '',
+      redirect_domain: String(body.redirect_domain || '').replace(/\/+$/, ''),
+      login_days: Math.min(365, Math.max(1, parseInt(body.login_days) || 7)),
+      users_list: body.enable_login ? users : [{ username: 'admin', password: 'change-this' }],
+      roots,
+    };
+
+    const uiConfig = {
+      ...pick('ui'),
+      version: GDI_VERSION,
+      copyright_year: '__CURRENT_YEAR__',
+      second_domain_for_dl: opts.domains_for_dl.length > 0,
+      downloaddomain: '__DOMAIN_FOR_DL__',
+    };
+    const playerConfig = pick('player');
+
+    let configStr = JSON.stringify(authConfig, null, 2)
+      .replace('"__RANDOMSA__"', 'randomserviceaccount');
+
+    let uiConfigStr = JSON.stringify(uiConfig, null, 2)
+      .replace('"__CURRENT_YEAR__"', 'new Date().getFullYear()')
+      .replace('"__DOMAIN_FOR_DL__"', 'domain_for_dl');
+
+    // Replace entire authConfig block
+    code = code.replace(/const authConfig = \{[\s\S]*?\n\};/, `const authConfig = ${configStr};`);
+
+    // Replace entire uiConfig and player_config blocks
+    code = code.replace(/const uiConfig = \{[\s\S]*?\n\};/, `const uiConfig = ${uiConfigStr};`);
+    code = code.replace(/const player_config = \{[\s\S]*?\n\};/, `const player_config = ${JSON.stringify(playerConfig, null, 2)};`);
+
+    // Top-level constants
+    code = code.replace(/const blocked_region = \[[^\]]*\];/, `const blocked_region = ${JSON.stringify(opts.blocked_region)};`);
+    code = code.replace(/const blocked_asn = \[[^\]]*\];/, `const blocked_asn = ${JSON.stringify(opts.blocked_asn)};`);
+    if (opts.domains_for_dl.length) code = code.replace(/const domains_for_dl = \[[^\]]*\];/, `const domains_for_dl = ${JSON.stringify(opts.domains_for_dl)};`);
+
+    // Inject service account JSON into serviceaccounts array
+    if (isSA && sa_parsed) {
+      code = code.replace(
+        /const serviceaccounts = \[\];/,
+        `const serviceaccounts = [${JSON.stringify(sa_parsed, null, 2)}];`
+      );
+    }
+
+    // Replace encryption keys (hex only)
+    const hex = k => /^[0-9a-f]{32,128}$/i.test(k || '') ? k : '';
+    if (hex(body.crypto_key)) code = code.replace(/const crypto_base_key = [^;]*;/, `const crypto_base_key = "${hex(body.crypto_key)}";`);
+    if (hex(body.hmac_key)) code = code.replace(/const hmac_base_key = [^;]*;/, `const hmac_base_key = "${hex(body.hmac_key)}";`);
+
+    // Ensure production mode
+    code = code.replace(/const environment = '.*?';/, "const environment = 'production';");
+
+    return { success: true, code, refresh_token: isSA ? null : refresh_token };
+  } catch (err) {
+    return { ...{ error: 'Server error: ' + err.message }, status: 500 };
+  }
+}
+
+async function servePage(request) {
+  const origin = new URL(request.url).origin;
+
+  const optionsJson = JSON.stringify(OPTIONS).replace(/</g, '\\u003c');
+  const html = `<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GDI Generator — Google Drive Index v${GDI_VERSION}</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
+  <style>
+    :root {
+      --bg: #0d1117; --surface: #161b22; --surface2: #1e2736;
+      --border: #2d3748; --accent: #4d9fec; --accent-soft: rgba(77,159,236,.10);
+      --green: #34d399; --green-soft: rgba(52,211,153,.08);
+      --yellow: #fbbf24; --red: #f87171;
+      --text: #e2e8f0; --muted: #8b9ab0; --xmuted: #526070;
+      --radius: 8px; --radius-sm: 5px;
+    }
+    body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 14px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+    .card-accent { border-left: 3px solid var(--accent); }
+    .card-green { border-left: 3px solid var(--green); }
+    .sec-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .sec-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .form-control, .form-select, textarea.form-control {
+      background: var(--bg) !important; border-color: var(--border) !important;
+      color: var(--text) !important; font-size: 13px; border-radius: var(--radius-sm);
+    }
+    .form-control:focus, .form-select:focus { border-color: var(--accent) !important; box-shadow: 0 0 0 3px var(--accent-soft) !important; }
+    .form-control::placeholder { color: var(--xmuted) !important; }
+    .form-label { font-size: 12px; font-weight: 500; color: #c9d5e8; margin-bottom: 4px; }
+    .form-text { font-size: 11px; color: var(--muted) !important; margin-top: 3px; }
+    .step-dot { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; flex-shrink: 0; }
+    .step-dot.green { background: var(--green); }
+    .badge-req { font-size: 10px; background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(77,159,236,.25); border-radius: 3px; padding: 1px 6px; }
+    .badge-opt { font-size: 10px; background: rgba(139,154,176,.1); color: var(--muted); border: 1px solid rgba(139,154,176,.2); border-radius: 3px; padding: 1px 6px; }
+    .badge-auto { font-size: 10px; background: var(--green-soft); color: var(--green); border: 1px solid rgba(52,211,153,.25); border-radius: 3px; padding: 1px 6px; }
+    .info-box { background: rgba(77,159,236,.05); border-left: 3px solid var(--accent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; padding: 10px 14px; font-size: 12px; color: #c9d5e8; line-height: 1.7; }
+    .info-box code { background: var(--bg); color: var(--accent); padding: 1px 5px; border-radius: 3px; font-size: 11px; }
+    .info-box ol, .info-box ul { margin: 0; padding-left: 18px; }
+    .info-box li { margin-bottom: 3px; }
+    .warn-box { background: rgba(251,191,36,.06); border: 1px solid rgba(251,191,36,.2); border-radius: var(--radius-sm); padding: 9px 13px; font-size: 12px; color: var(--yellow); }
+    .success-box { background: var(--green-soft); border: 1px solid rgba(52,211,153,.25); border-radius: var(--radius-sm); padding: 10px 14px; }
+    .method-card { background: var(--surface); border: 2px solid var(--border); border-radius: var(--radius); padding: 16px; cursor: pointer; transition: border-color .15s, background .15s; }
+    .method-card:hover { border-color: var(--accent); background: var(--surface2); }
+    .method-card.selected { border-color: var(--accent); background: var(--accent-soft); }
+    .method-card.selected-green { border-color: var(--green); background: var(--green-soft); }
+    .method-icon { font-size: 28px; margin-bottom: 8px; }
+    .method-title { font-weight: 600; font-size: 14px; }
+    .method-desc { font-size: 12px; color: var(--muted); margin-top: 3px; }
+    .drive-row, .user-row { background: rgba(255,255,255,.025); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 8px; position: relative; }
+    .del-btn { position: absolute; top: 8px; right: 8px; background: none; border: none; color: var(--xmuted); cursor: pointer; padding: 2px 5px; border-radius: 3px; font-size: 14px; }
+    .del-btn:hover { color: var(--red); background: rgba(248,113,113,.1); }
+    .key-wrap { display: flex; gap: 6px; }
+    .key-wrap .form-control { font-family: 'Cascadia Code', 'SF Mono', Consolas, monospace; font-size: 11px; color: var(--green) !important; }
+    .key-regen { flex-shrink: 0; background: var(--green-soft); border: 1px solid rgba(52,211,153,.25); color: var(--green); border-radius: var(--radius-sm); padding: 0 10px; cursor: pointer; font-size: 12px; }
+    .key-regen:hover { background: rgba(52,211,153,.15); }
+    .collapsible-trig { cursor: pointer; font-size: 12px; color: var(--accent); display: flex; align-items: center; gap: 5px; user-select: none; }
+    .collapsible-trig:hover { color: #6cb4f5; }
+    .caret { transition: transform .2s; display: inline-block; }
+    .caret.closed { transform: rotate(-90deg); }
+    .output-pre { background: #000; border-radius: var(--radius-sm); padding: 16px; max-height: 440px; overflow: auto; position: relative; }
+    .output-pre code { color: #c9d5e8; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; font-family: 'Cascadia Code','SF Mono',Consolas,monospace; }
+    .copy-abs { position: absolute; top: 8px; right: 8px; }
+    .token-box { font-family: 'Cascadia Code','SF Mono',Consolas,monospace; font-size: 11px; color: var(--green); background: var(--green-soft); border: 1px solid rgba(52,211,153,.2); border-radius: var(--radius-sm); padding: 8px 10px; word-break: break-all; }
+    .sa-highlight { background: rgba(52,211,153,.04); border: 1px solid rgba(52,211,153,.15); border-radius: var(--radius-sm); padding: 14px; }
+    hr { border-color: var(--border); }
+    a { color: var(--accent); }
+    .btn-primary-gen { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; font-size: 14px; }
+    .btn-primary-gen:hover { background: #6cb4f5; border-color: #6cb4f5; color: #fff; }
+    .btn-ghost { border-color: var(--border); color: var(--muted); font-size: 12px; }
+    .btn-ghost:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+    .spinner-sm { width: 14px; height: 14px; border-width: 2px; }
+  </style>
+</head>
+<body>
+<div class="container py-4" style="max-width:780px;">
+
+  <!-- Header -->
+  <div class="text-center mb-4">
+    <h4 class="fw-bold mb-1"><i class="bi bi-gear-fill me-2" style="color:var(--accent)"></i>Google Drive Index — Generator</h4>
+    <p style="font-size:13px;color:var(--muted);">Fill in the form below to generate your ready-to-deploy <code>worker.js</code>.</p>
+    <span style="font-size:11px;color:var(--muted);background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:2px 8px;">v${GDI_VERSION}</span>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════
+       STEP 1 — Choose authentication method
+  ════════════════════════════════════════════════════════ -->
+  <div class="card p-3 mb-3">
+    <div class="d-flex align-items-center gap-2 mb-3">
+      <span class="step-dot">1</span>
+      <div>
+        <div class="sec-title">Choose Authentication Method</div>
+        <div class="sec-sub">How will your index access Google Drive?</div>
+      </div>
+    </div>
+
+    <div class="row g-3" id="method-cards">
+      <div class="col-md-6">
+        <div class="method-card selected" id="card-oauth" onclick="setMethod('oauth')">
+          <div class="method-icon">👤</div>
+          <div class="method-title">Personal Account (OAuth)</div>
+          <div class="method-desc">Access your own Google Drive using your Google account. Most common setup — requires a Client ID, Client Secret and a one-time authorization.</div>
+        </div>
+      </div>
+      <div class="col-md-6">
+        <div class="method-card" id="card-sa" onclick="setMethod('service_account')">
+          <div class="method-icon">🤖</div>
+          <div class="method-title">Service Account</div>
+          <div class="method-desc">Best for Shared Drives. Uses a JSON key file — no browser sign-in needed. Share the drive with the service account email and paste the JSON below.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════
+       STEP 2 — Credentials
+  ════════════════════════════════════════════════════════ -->
+  <div class="card p-3 mb-3 card-accent">
+    <div class="d-flex align-items-center gap-2 mb-3">
+      <span class="step-dot">2</span>
+      <div>
+        <div class="sec-title">Google Credentials</div>
+        <div class="sec-sub" id="creds-subtitle">Enter your OAuth credentials and authorize access to your drive.</div>
+      </div>
+    </div>
+
+    <!-- OAuth path -->
+    <div id="oauth-section">
+      <div class="info-box mb-3">
+        <strong>First time? Quick setup:</strong>
+        <ol class="mt-1">
+          <li>Go to <a href="https://console.cloud.google.com/apis/credentials" target="_blank">Google Cloud Console → Credentials</a>. Create a project if needed.</li>
+          <li>Click <strong>+ CREATE CREDENTIALS → OAuth client ID</strong>. Set up consent screen if prompted (External, add <code>https://www.googleapis.com/auth/drive</code> scope, add your email as test user).</li>
+          <li>Application type: <strong>Web application</strong>. Add redirect URI: <code>http://localhost</code></li>
+          <li>Copy the <strong>Client ID</strong> and <strong>Client Secret</strong> below, then click <strong>Authorize</strong>.</li>
+          <li>After authorizing, your browser shows an error page — that's normal. Copy the <strong>full URL</strong> from the address bar and paste it below.</li>
+        </ol>
+      </div>
+
+      <div class="row g-2 mb-3">
+        <div class="col-md-6">
+          <label class="form-label">Client ID <span class="text-danger">*</span></label>
+          <input type="text" class="form-control" id="f-client-id" placeholder="xxxxxxxxxx.apps.googleusercontent.com">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Client Secret <span class="text-danger">*</span></label>
+          <input type="text" class="form-control" id="f-client-secret" placeholder="GOCSPX-XXXXXXXX">
+        </div>
+      </div>
+
+      <button class="btn btn-ghost btn-sm mb-3" onclick="openAuthWindow()">
+        <i class="bi bi-google me-1"></i> Open Google Authorization
+      </button>
+      <div id="auth-err" class="text-danger mb-2" style="display:none;font-size:12px;"></div>
+
+      <div class="row g-2">
+        <div class="col-12">
+          <label class="form-label">Redirect URL from browser <span class="text-danger">*</span></label>
+          <input type="text" class="form-control" id="f-auth-code" placeholder="http://localhost/?code=4/0AXXXXor paste just the code">
+          <div class="form-text">Paste the full URL from your browser address bar after Google redirects, or just the <code>code=</code> value.</div>
+          <div class="mt-2 d-flex align-items-center gap-2 flex-wrap">
+            <button class="btn btn-ghost btn-sm" onclick="fetchRefreshToken()" id="fetch-rt-btn">
+              <i class="bi bi-key me-1"></i> Get Refresh Token
+            </button>
+            <span id="fetch-rt-spinner" style="display:none;">
+              <span class="spinner-border spinner-sm text-info" role="status"></span>
+              <span style="font-size:12px;color:var(--muted);margin-left:4px;">Exchanging code\u2026</span>
+            </span>
+          </div>
+          <div id="fetch-rt-err" style="display:none;font-size:12px;color:var(--red);margin-top:6px;"></div>
+          <div id="fetch-rt-ok" style="display:none;margin-top:8px;" class="success-box">
+            <div style="font-size:12px;font-weight:600;margin-bottom:4px;"><i class="bi bi-check-circle-fill text-success me-1"></i>Refresh token saved to the field below.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="mt-3">
+        <span class="collapsible-trig" onclick="toggleSec('already-have-token', this)">
+          <i class="bi bi-chevron-down caret"></i> Already have a refresh token?
+        </span>
+        <div id="already-have-token" style="display:none;" class="mt-2">
+          <label class="form-label">Refresh Token (skips auth code flow)</label>
+          <input type="text" class="form-control" id="f-refresh-token" placeholder="1//0gXXXXXXXX">
+          <div class="form-text">If you enter a refresh token here, the redirect URL above is ignored.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Service Account path -->
+    <div id="sa-section" style="display:none;">
+      <div class="info-box mb-3">
+        <strong>How to set up a Service Account:</strong>
+        <ol class="mt-1">
+          <li>Go to <a href="https://console.cloud.google.com/iam-admin/serviceaccounts" target="_blank">Google Cloud Console → Service Accounts</a>.</li>
+          <li>Click <strong>Create Service Account</strong>. Give it any name. Click <strong>Done</strong>.</li>
+          <li>Click on the new service account → <strong>Keys</strong> tab → <strong>Add Key → Create new key → JSON</strong>. Download the file.</li>
+          <li>Open the downloaded <code>.json</code> file in a text editor, select all, and paste it below.</li>
+          <li><strong>Important:</strong> Share your Google Drive (or Shared Drive) with the service account email address shown in that JSON (<code>client_email</code>).</li>
+        </ol>
+      </div>
+      <div class="sa-highlight">
+        <label class="form-label">Service Account JSON Key <span class="text-danger">*</span></label>
+        <textarea class="form-control" id="f-sa-json" rows="8"
+          placeholder='Paste the full contents of your service account .json key file here:&#10;&#10;{&#10;  "type": "service_account",&#10;  "project_id": "...",&#10;  "private_key_id": "...",&#10;  "private_key": "-----BEGIN RSA PRIVATE KEY-----\\n...",&#10;  "client_email": "xxx@your-project.iam.gserviceaccount.com",&#10;  ...&#10;}'
+          style="font-family:monospace;font-size:11px;min-height:160px;"></textarea>
+        <div class="form-text mt-1">
+          <i class="bi bi-shield-check text-success me-1"></i> Your JSON is processed in the worker to generate the code — it is never logged or stored.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════
+       STEP 3 — Configure
+  ════════════════════════════════════════════════════════ -->
+  <div class="card p-3 mb-3">
+    <div class="d-flex align-items-center gap-2 mb-3">
+      <span class="step-dot">3</span>
+      <div>
+        <div class="sec-title">Configure Your Index</div>
+        <div class="sec-sub">Set up your site name, drives, and optional features.</div>
+      </div>
+    </div>
+
+    <!-- Site Name -->
+    <div class="mb-4">
+      <div class="d-flex align-items-center justify-content-between mb-2">
+        <span style="font-size:13px;font-weight:600;">🌐 Site Settings</span>
+        <span class="badge-req">Required</span>
+      </div>
+      <label class="form-label">Site Name</label>
+      <input type="text" class="form-control" id="f-site-name" value="Google Drive Index" placeholder="My Drive Index">
+    </div>
+
+    <!-- Drives -->
+    <div class="mb-4">
+      <div class="d-flex align-items-center justify-content-between mb-2">
+        <span style="font-size:13px;font-weight:600;">💾 Drives</span>
+        <span class="badge-req">At least one</span>
+      </div>
+      <div id="drives-list"></div>
+      <div class="d-flex gap-2 mt-1 flex-wrap">
+        <button class="btn btn-ghost btn-sm" onclick="addDrive()">
+          <i class="bi bi-plus-lg me-1"></i> Add Drive Manually
+        </button>
+        <button class="btn btn-ghost btn-sm" onclick="toggleDiscoverSection()">
+          <i class="bi bi-search me-1"></i> Auto-Discover Shared Drives
+        </button>
+      </div>
+      <div id="discover-section" style="display:none;margin-top:12px;padding:12px;background:rgba(255,255,255,0.04);border-radius:8px;border:1px solid rgba(255,255,255,0.1);">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+          Uses the credentials you entered in Step 2 to list all Shared Drives your account can access.
+        </div>
+        <button class="btn btn-ghost btn-sm" onclick="discoverDrives()">
+          <i class="bi bi-arrow-clockwise me-1"></i> Fetch Drives
+        </button>
+        <div id="discover-results" style="margin-top:10px;"></div>
+      </div>
+      <div class="form-text mt-1">Use <code>root</code> for your personal Google Drive. For Shared Drives, paste the ID from the drive URL (e.g. <code>0AOM2i7Mi3uWIUk9PVA</code>).</div>
+    </div>
+
+    <!-- Security Keys -->
+    <div class="mb-4">
+      <div class="d-flex align-items-center justify-content-between mb-2">
+        <span style="font-size:13px;font-weight:600;">🔐 Encryption Keys</span>
+        <span class="badge-auto">Auto-generated</span>
+      </div>
+      <div class="form-text mb-2">These keys encrypt your session cookies. Generated randomly each time — you can click <strong>New</strong> to regenerate. Keep them secret.</div>
+      <div class="mb-2">
+        <label class="form-label">AES-256 Session Key</label>
+        <div class="key-wrap">
+          <input type="text" class="form-control" id="f-crypto-key" readonly>
+          <button class="key-regen" onclick="regenKey('f-crypto-key', 32)"><i class="bi bi-arrow-clockwise"></i> New</button>
+        </div>
+      </div>
+      <div>
+        <label class="form-label">HMAC-512 Signing Key</label>
+        <div class="key-wrap">
+          <input type="text" class="form-control" id="f-hmac-key" readonly>
+          <button class="key-regen" onclick="regenKey('f-hmac-key', 32)"><i class="bi bi-arrow-clockwise"></i> New</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Login System -->
+    <div class="mb-4">
+      <div class="d-flex align-items-center justify-content-between mb-2">
+        <span style="font-size:13px;font-weight:600;">🔒 Login / Password Protection</span>
+        <div class="d-flex align-items-center gap-2">
+          <span class="badge-opt">Optional</span>
+          <div class="form-check form-switch mb-0">
+            <input class="form-check-input" type="checkbox" id="f-enable-login" onchange="toggleLogin(this.checked)">
+          </div>
+        </div>
+      </div>
+      <div class="form-text">Require visitors to sign in before accessing the index.</div>
+      <div id="login-section" style="display:none;" class="mt-3">
+        <div class="row g-2 mb-3">
+          <div class="col-md-4">
+            <label class="form-label">Session Duration (days)</label>
+            <input type="number" class="form-control" id="f-login-days" value="7" min="1" max="365">
+          </div>
+          <div class="col-md-8">
+            <label class="form-label">Your Worker URL <small class="text-muted">(for Google login redirect)</small></label>
+            <input type="text" class="form-control" id="f-redirect-domain" placeholder="https://your-worker.workers.dev">
+          </div>
+        </div>
+        <div class="row g-3 mb-3" id="opt-login"></div>
+        <label class="form-label">Users <span class="text-danger">*</span></label>
+        <div id="users-list"></div>
+        <button class="btn btn-ghost btn-sm mt-1 mb-3" onclick="addUser()">
+          <i class="bi bi-person-plus me-1"></i> Add User
+        </button>
+
+        <div class="border-top pt-3" style="border-color:var(--border)!important;">
+          <div class="d-flex align-items-center justify-content-between mb-1">
+            <span style="font-size:12px;font-weight:600;"><i class="bi bi-google me-1"></i>Google Sign-In Button</span>
+            <div class="form-check form-switch mb-0">
+              <input class="form-check-input" type="checkbox" id="f-enable-social" onchange="toggleGoogleLogin(this.checked)">
+              <label class="form-check-label" style="font-size:11px;color:var(--muted);">Enable</label>
+            </div>
+          </div>
+          <div class="form-text mb-2">Adds a "Sign in with Google" button to the login page.</div>
+          <div id="google-login-fields" style="display:none;">
+            <div class="form-text mb-2">Add <code>https://your-worker.workers.dev/google_callback</code> as an authorized redirect URI in your Google Cloud OAuth app (same app as above).</div>
+            <div class="row g-2">
+              <div class="col-md-6">
+                <label class="form-label">Client ID for Login</label>
+                <input type="text" class="form-control" id="f-glogin-id" placeholder="xxxxxxxxxx.apps.googleusercontent.com">
+              </div>
+              <div class="col-md-6">
+                <label class="form-label">Client Secret for Login</label>
+                <input type="text" class="form-control" id="f-glogin-secret" placeholder="GOCSPX-XXXXXXXX">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- All other options (built from OPTIONS) -->
+    <div class="d-flex align-items-center justify-content-between mb-2">
+      <span style="font-size:13px;font-weight:600;">🧩 More Options</span>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="expandAllOptions()"><i class="bi bi-arrows-expand me-1"></i>Show all</button>
+    </div>
+    <div class="mb-3">
+      <span class="collapsible-trig opt-trig" onclick="toggleSec('sec-access', this)">
+        <i class="bi bi-chevron-down caret closed"></i> 🛡️ Security &amp; Access <span class="badge-opt ms-1">Optional</span>
+      </span>
+      <div id="sec-access" style="display:none;" class="mt-3">
+        <div class="form-text mb-2">Who can open files and how download links behave.</div><div class="row g-3" id="opt-access"></div>
+      </div>
+    </div>
+    <div class="mb-3">
+      <span class="collapsible-trig opt-trig" onclick="toggleSec('sec-downloads', this)">
+        <i class="bi bi-chevron-down caret closed"></i> ⚡ Listing &amp; Downloads <span class="badge-opt ms-1">Optional</span>
+      </span>
+      <div id="sec-downloads" style="display:none;" class="mt-3">
+        <div class="row g-3" id="opt-downloads"></div>
+      </div>
+    </div>
+    <div class="mb-3">
+      <span class="collapsible-trig opt-trig" onclick="toggleSec('sec-branding', this)">
+        <i class="bi bi-chevron-down caret closed"></i> 🏷️ Branding <span class="badge-opt ms-1">Optional</span>
+      </span>
+      <div id="sec-branding" style="display:none;" class="mt-3">
+        <div class="form-text mb-2">Logo, footer and default artwork.</div><div class="row g-3" id="opt-branding"></div>
+      </div>
+    </div>
+    <div class="mb-3">
+      <span class="collapsible-trig opt-trig" onclick="toggleSec('sec-ui', this)">
+        <i class="bi bi-chevron-down caret closed"></i> 🎨 Look &amp; Behaviour <span class="badge-opt ms-1">Optional</span>
+      </span>
+      <div id="sec-ui" style="display:none;" class="mt-3">
+        <div class="row g-3" id="opt-ui"></div>
+      </div>
+    </div>
+    <div class="mb-3">
+      <span class="collapsible-trig opt-trig" onclick="toggleSec('sec-player', this)">
+        <i class="bi bi-chevron-down caret closed"></i> 🎬 Media Players <span class="badge-opt ms-1">Optional</span>
+      </span>
+      <div id="sec-player" style="display:none;" class="mt-3">
+        <div class="row g-3" id="opt-player"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════
+       Generate Button
+  ════════════════════════════════════════════════════════ -->
+  <button class="btn btn-primary-gen w-100 py-2 mb-2" id="gen-btn" onclick="handleGenerate()">
+    <i class="bi bi-code-slash me-2"></i>Generate Worker Code
+  </button>
+  <div id="gen-err" class="text-danger" style="display:none;font-size:12px;padding:4px 0;"></div>
+  <div id="gen-loading" style="display:none;" class="text-center py-3">
+    <div class="spinner-border spinner-sm text-info me-2" role="status"></div>
+    <span style="font-size:13px;color:var(--muted);">
+      <span id="loading-msg">Generating your worker code…</span>
+    </span>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════
+       STEP 4 — Output
+  ════════════════════════════════════════════════════════ -->
+  <div class="card p-3 mt-2 card-green" id="output-card" style="display:none;">
+    <div class="d-flex align-items-center gap-2 mb-3">
+      <span class="step-dot green">4</span>
+      <div class="sec-title">Your Worker Code — Ready to Deploy</div>
+    </div>
+
+    <div class="success-box mb-3">
+      <i class="bi bi-check-circle-fill text-success me-1"></i>
+      <strong>Done!</strong> Copy the code below and paste it into
+      <a href="https://dash.cloudflare.com" target="_blank">Cloudflare Workers</a> → Your Worker → Edit Code.
+      Save and deploy — you're live!
+    </div>
+
+    <div id="token-section" style="display:none;" class="mb-3">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">
+        <i class="bi bi-key me-1"></i><strong>Save your Refresh Token</strong> — needed if you regenerate later:
+      </div>
+      <div class="token-box" id="token-val"></div>
+    </div>
+
+    <div class="output-pre">
+      <button class="btn btn-sm btn-ghost copy-abs" id="copy-btn">
+        <i class="bi bi-clipboard me-1"></i>Copy
+      </button>
+      <code id="code-out"></code>
+    </div>
+
+    <div class="d-flex gap-2 mt-3">
+      <button class="btn btn-ghost btn-sm" onclick="downloadCode()">
+        <i class="bi bi-download me-1"></i>Download worker.js
+      </button>
+      <button class="btn btn-ghost btn-sm ms-auto" onclick="resetOutput()">
+        <i class="bi bi-arrow-counterclockwise me-1"></i>Generate Another
+      </button>
+    </div>
+  </div>
+
+  <!-- Footer -->
+  <div class="text-center mt-4 mb-4" style="font-size:11px;color:var(--muted);">
+    &copy; <span id="yr"></span> <a href="https://gdi.js.org" target="_blank">gdi.js.org</a>
+    &nbsp;·&nbsp; <a href="https://gdi.js.org/privacy/" target="_blank">Privacy</a>
+    &nbsp;·&nbsp; Your credentials are <strong>never stored</strong> on our servers.
+    <br>
+    <button class="btn btn-sm btn-outline-danger mt-2" onclick="clearSaved()" style="font-size:11px;padding:2px 10px;">
+      <i class="bi bi-trash me-1"></i>Clear Saved Data
+    </button>
+  </div>
+</div>
+
+<script>
+const ORIGIN = '${origin}';
+const LS_KEY = 'gdi_gen_v4';
+const OPTIONS = ${optionsJson};
+
+// ── Options built from the schema ─────────────────────────────────
+function optHtml(o) {
+  var id = 'o-' + o.k;
+  var help = o.help ? '<div class="form-text">' + esc(o.help) + '</div>' : '';
+  if (o.type === 'bool') {
+    return '<div class="col-md-6"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="' + id + '"' + (o.d ? ' checked' : '') + '>'
+      + '<label class="form-check-label form-label mb-0" for="' + id + '">' + esc(o.label) + '</label></div>' + help + '</div>';
+  }
+  var input;
+  if (o.type === 'select') {
+    input = '<select class="form-select" id="' + id + '">' + o.options.map(function(x) {
+      return '<option value="' + esc(x[0]) + '"' + (x[0] === o.d ? ' selected' : '') + '>' + esc(x[1]) + '</option>';
+    }).join('') + '</select>';
+  } else if (o.type === 'color') {
+    input = '<input type="color" class="form-control form-control-color w-100" id="' + id + '" value="' + esc(o.d) + '">';
+  } else if (o.type === 'number') {
+    input = '<input type="number" class="form-control" id="' + id + '" value="' + o.d + '" min="' + o.min + '" max="' + o.max + '">';
+  } else if (o.type === 'urls') {
+    input = '<textarea class="form-control" id="' + id + '" rows="3" placeholder="' + esc(o.placeholder || '') + '"></textarea>';
+  } else {
+    input = '<input type="text" class="form-control" id="' + id + '" value="' + esc(o.d) + '" placeholder="' + esc(o.placeholder || '') + '">';
+  }
+  return '<div class="' + (o.wide ? 'col-12' : 'col-md-6') + '"><label class="form-label" for="' + id + '">' + esc(o.label) + '</label>' + input + help + '</div>';
+}
+function renderOptions() {
+  OPTIONS.forEach(function(o) {
+    var box = document.getElementById('opt-' + o.s);
+    if (box) box.insertAdjacentHTML('beforeend', optHtml(o));
+  });
+}
+function getOptions() {
+  var out = {};
+  OPTIONS.forEach(function(o) {
+    var el = document.getElementById('o-' + o.k);
+    if (el) out[o.k] = o.type === 'bool' ? el.checked : el.value;
+  });
+  return out;
+}
+function setOptions(vals) {
+  OPTIONS.forEach(function(o) {
+    var el = document.getElementById('o-' + o.k);
+    if (!el) return;
+    var val = vals && Object.prototype.hasOwnProperty.call(vals, o.k) ? vals[o.k] : o.d;
+    if (o.type === 'bool') el.checked = !!val; else el.value = val;
+  });
+}
+function expandAllOptions() {
+  document.querySelectorAll('[id^="sec-"]').forEach(function(e) { e.style.display = 'block'; });
+  document.querySelectorAll('.opt-trig .caret').forEach(function(c) { c.className = 'caret'; });
+}
+let authMethod = 'oauth';
+
+// ── Auth method toggle ────────────────────────────────────────────
+function setMethod(m) {
+  authMethod = m;
+  document.getElementById('card-oauth').className = 'method-card' + (m === 'oauth' ? ' selected' : '');
+  document.getElementById('card-sa').className = 'method-card' + (m === 'service_account' ? ' selected-green' : '');
+  document.getElementById('oauth-section').style.display = m === 'oauth' ? 'block' : 'none';
+  document.getElementById('sa-section').style.display = m === 'service_account' ? 'block' : 'none';
+  document.getElementById('creds-subtitle').textContent = m === 'oauth'
+    ? 'Enter your OAuth credentials and authorize access to your drive.'
+    : 'Paste your Service Account JSON key file contents below.';
+}
+
+// ── Key generation ────────────────────────────────────────────────
+function genHex(bytes) {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, b => b.toString(16).padStart(2, '0')).join('');
+}
+function regenKey(id, bytes) {
+  document.getElementById(id).value = genHex(bytes);
+  saveData();
+}
+
+// ── Auto-discover Shared Drives ────────────────────────────────────
+function toggleDiscoverSection() {
+  const sec = document.getElementById('discover-section');
+  sec.style.display = sec.style.display === 'none' ? 'block' : 'none';
+}
+async function getDiscoverAccessToken() {
+  if (authMethod === 'service_account') {
+    const saJson = v('f-sa-json');
+    if (!saJson) throw new Error('Paste your Service Account JSON first (Step 2).');
+    let sa;
+    try { sa = JSON.parse(saJson); } catch(_) { throw new Error('Invalid Service Account JSON.'); }
+    const iat = Math.floor(Date.now() / 1000);
+    const toB64 = s => s.split('+').join('-').split('/').join('_').split('=').join('');
+    const encH = toB64(btoa(JSON.stringify({ alg:'RS256', typ:'JWT' })));
+    const encP = toB64(btoa(JSON.stringify({ iss:sa.client_email, scope:'https://www.googleapis.com/auth/drive', aud:'https://oauth2.googleapis.com/token', exp:iat+3600, iat })));
+    const pemLines = sa.private_key.split('\\n').map(function(l){return l.trim();}).filter(function(l){return l && !l.startsWith('---');}).join('');
+    const der = Uint8Array.from(atob(pemLines), function(c){return c.charCodeAt(0);}).buffer;
+    const key = await crypto.subtle.importKey('pkcs8', der, { name:'RSASSA-PKCS1-v1_5', hash:'SHA-256' }, false, ['sign']);
+    const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(encH+'.'+encP));
+    const jwt = encH+'.'+encP+'.'+toB64(btoa(String.fromCharCode.apply(null, new Uint8Array(sig))));
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+      method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({ grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion:jwt })
+    });
+    const d = await r.json();
+    if (!d.access_token) throw new Error(d.error_description || d.error || 'SA token exchange failed');
+    return d.access_token;
+  }
+  // OAuth: try refresh_token first, then auth_code
+  const cid = v('f-client-id'), cs = v('f-client-secret');
+  if (!cid || !cs) throw new Error('Enter your Client ID and Client Secret first (Step 2).');
+  let rt = v('f-refresh-token');
+  if (!rt) {
+    // Try exchanging the auth code — also populates the refresh token field as a bonus
+    const code = v('f-auth-code');
+    if (!code) throw new Error('Enter your refresh token or paste the redirect URL from Google (Step 2).');
+    let authCode = code;
+    if (authCode.startsWith('http')) { try { authCode = new URL(authCode).searchParams.get('code') || authCode; } catch(_){} }
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+      method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({ code:authCode, client_id:cid, client_secret:cs, redirect_uri:'http://localhost', grant_type:'authorization_code' })
+    });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error_description || d.error);
+    if (d.refresh_token) {
+      document.getElementById('f-refresh-token').value = d.refresh_token;
+      const rt_section = document.getElementById('already-have-token');
+      if (rt_section) rt_section.style.display = 'block';
+    }
+    return d.access_token;
+  }
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body: new URLSearchParams({ client_id:cid, client_secret:cs, refresh_token:rt, grant_type:'refresh_token' })
+  });
+  const d = await r.json();
+  if (d.error) throw new Error(d.error_description || d.error);
+  return d.access_token;
+}
+async function discoverDrives() {
+  const resultsEl = document.getElementById('discover-results');
+  resultsEl.innerHTML = '<span style="font-size:12px;color:var(--muted);">Getting access token\u2026</span>';
+  try {
+    const token = await getDiscoverAccessToken();
+    resultsEl.innerHTML = '<span style="font-size:12px;color:var(--muted);">Fetching drives\u2026</span>';
+    const r = await fetch('https://www.googleapis.com/drive/v3/drives?pageSize=100', {
+      headers: { Authorization: 'Bearer ' + token }
+    });
+    if (!r.ok) throw new Error('API error ' + r.status);
+    const data = await r.json();
+    const drives = data.drives || [];
+    if (!drives.length) { resultsEl.innerHTML = '<span style="font-size:12px;color:var(--muted);">No Shared Drives found for this account.</span>'; return; }
+    let html = '<div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Found ' + drives.length + ' Shared Drive(s). Check the ones you want to add:</div>';
+    html += '<div id="discover-checks">';
+    drives.forEach(function(d) {
+      html += '<div class="form-check" style="font-size:12px;">'
+        + '<input class="form-check-input discover-cb" type="checkbox" id="dc-' + esc(d.id) + '" value="' + esc(d.id) + '" data-name="' + esc(d.name) + '">'
+        + '<label class="form-check-label" for="dc-' + esc(d.id) + '">' + esc(d.name) + ' <span style="color:var(--muted);font-family:monospace;">' + esc(d.id) + '</span></label>'
+        + '</div>';
+    });
+    html += '</div>';
+    html += '<div class="d-flex gap-2 mt-2">'
+      + '<button class="btn btn-ghost btn-sm" onclick="addDiscoveredDrives()"><i class="bi bi-plus-lg me-1"></i> Add Selected</button>'
+      + '<button class="btn btn-ghost btn-sm" onclick="selectAllDiscovered()">Select All</button>'
+      + '</div>';
+    resultsEl.innerHTML = html;
+  } catch(e) {
+    resultsEl.innerHTML = '<span style="color:#f44336;font-size:12px;">Error: ' + esc(e.message) + '</span>';
+  }
+}
+function selectAllDiscovered() {
+  document.querySelectorAll('.discover-cb').forEach(cb => cb.checked = true);
+}
+function addDiscoveredDrives() {
+  const checked = [...document.querySelectorAll('.discover-cb:checked')];
+  if (!checked.length) return;
+  checked.forEach(cb => addDrive(cb.value, cb.dataset.name));
+  document.getElementById('discover-section').style.display = 'none';
+  document.getElementById('discover-results').innerHTML = '';
+}
+
+// ── Drive rows ────────────────────────────────────────────────────
+let driveN = 0;
+function addDrive(id = 'root', name = 'My Drive', protect = false, perCreds = {}) {
+  const n = driveN++;
+  const el = document.createElement('div');
+  el.className = 'drive-row';
+  el.id = 'dr-' + n;
+  el.innerHTML = \`
+    <button class="del-btn" onclick="document.getElementById('dr-\${n}').remove()" title="Remove"><i class="bi bi-x"></i></button>
+    <div class="row g-2">
+      <div class="col-md-5">
+        <label class="form-label">Drive Name</label>
+        <input class="form-control drive-name" value="\${esc(name)}" placeholder="My Drive">
+      </div>
+      <div class="col-md-5">
+        <label class="form-label">Drive ID</label>
+        <input class="form-control drive-id" value="\${esc(id)}" placeholder="root or shared drive ID">
+      </div>
+      <div class="col-md-2 d-flex align-items-end pb-1">
+        <div>
+          <div class="form-check form-switch mb-0">
+            <input class="form-check-input drive-protect" type="checkbox" \${protect?'checked':''}>
+          </div>
+          <div style="font-size:10px;color:var(--muted);">Protect links</div>
+        </div>
+      </div>
+    </div>
+    <div class="mt-2">
+      <span class="collapsible-trig" style="font-size:11px;" onclick="toggleSec('dr-creds-\${n}', this)">
+        <i class="bi bi-chevron-down caret closed"></i> Per-Drive Credentials <span style="font-size:10px;color:var(--muted);">(optional — overrides global creds for this drive)</span>
+      </span>
+      <div id="dr-creds-\${n}" style="display:none;margin-top:8px;">
+        <div style="font-size:11px;color:var(--muted);margin-bottom:8px;">Leave blank to use global credentials. Fill in only if this drive needs its own Google account or Service Account.</div>
+        <div class="row g-2 mb-2">
+          <div class="col-md-4">
+            <label class="form-label" style="font-size:11px;">Client ID</label>
+            <input class="form-control drive-per-cid" value="\${esc(perCreds.client_id||'')}" placeholder="optional" style="font-size:11px;">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" style="font-size:11px;">Client Secret</label>
+            <input class="form-control drive-per-cs" value="\${esc(perCreds.client_secret||'')}" placeholder="optional" style="font-size:11px;">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" style="font-size:11px;">Refresh Token</label>
+            <input class="form-control drive-per-rt" value="\${esc(perCreds.refresh_token||'')}" placeholder="optional" style="font-size:11px;">
+          </div>
+        </div>
+        <div>
+          <label class="form-label" style="font-size:11px;">Service Account JSON <span style="color:var(--muted);">(alternative to OAuth above)</span></label>
+          <textarea class="form-control drive-per-sa" rows="3" placeholder='Paste service account JSON key — only if this drive uses its own SA' style="font-size:10px;font-family:monospace;">\${esc(perCreds.service_account_json||'')}</textarea>
+        </div>
+      </div>
+    </div>
+  \`;
+  document.getElementById('drives-list').appendChild(el);
+}
+function getDrives() {
+  return [...document.querySelectorAll('.drive-row')].map(r => {
+    const obj = {
+      id: r.querySelector('.drive-id').value.trim() || 'root',
+      name: r.querySelector('.drive-name').value.trim() || 'Drive',
+      protect_file_link: r.querySelector('.drive-protect').checked,
+    };
+    const cid = r.querySelector('.drive-per-cid')?.value.trim();
+    const cs = r.querySelector('.drive-per-cs')?.value.trim();
+    const rt = r.querySelector('.drive-per-rt')?.value.trim();
+    const sa = r.querySelector('.drive-per-sa')?.value.trim();
+    if (cid && cs && rt) { obj.client_id = cid; obj.client_secret = cs; obj.refresh_token = rt; }
+    if (sa) obj.service_account_json = sa;
+    return obj;
+  });
+}
+
+// ── User rows ─────────────────────────────────────────────────────
+let userN = 0;
+function addUser(u = '', p = '') {
+  const n = userN++;
+  const el = document.createElement('div');
+  el.className = 'user-row';
+  el.id = 'ur-' + n;
+  el.innerHTML = \`
+    <button class="del-btn" onclick="document.getElementById('ur-\${n}').remove()" title="Remove"><i class="bi bi-x"></i></button>
+    <div class="row g-2">
+      <div class="col-md-6">
+        <label class="form-label">Username</label>
+        <input class="form-control user-name" value="\${esc(u)}" placeholder="admin">
+      </div>
+      <div class="col-md-6">
+        <label class="form-label">Password</label>
+        <input class="form-control user-pass" value="\${esc(p)}" placeholder="secure-password" type="text">
+      </div>
+    </div>
+  \`;
+  document.getElementById('users-list').appendChild(el);
+}
+function getUsers() {
+  return [...document.querySelectorAll('.user-row')].map(r => ({
+    username: r.querySelector('.user-name').value.trim(),
+    password: r.querySelector('.user-pass').value.trim(),
+  })).filter(u => u.username);
+}
+
+// ── Collapsible sections ──────────────────────────────────────────
+function toggleSec(id, trig) {
+  const el = document.getElementById(id);
+  const c = trig.querySelector('.caret');
+  const open = el.style.display === 'none';
+  el.style.display = open ? 'block' : 'none';
+  if (c) c.className = 'caret' + (open ? '' : ' closed');
+}
+function toggleLogin(on) {
+  document.getElementById('login-section').style.display = on ? 'block' : 'none';
+  if (on && document.querySelectorAll('.user-row').length === 0) addUser('admin', '');
+}
+function toggleGoogleLogin(on) {
+  document.getElementById('google-login-fields').style.display = on ? 'block' : 'none';
+}
+
+// ── Get Refresh Token ─────────────────────────────────────────────
+async function fetchRefreshToken() {
+  const errEl = document.getElementById('fetch-rt-err');
+  const okEl = document.getElementById('fetch-rt-ok');
+  const spinner = document.getElementById('fetch-rt-spinner');
+  const btn = document.getElementById('fetch-rt-btn');
+  errEl.style.display = 'none';
+  okEl.style.display = 'none';
+
+  const cid = v('f-client-id'), cs = v('f-client-secret');
+  if (!cid) { errEl.textContent = 'Enter your Client ID first (Step 2).'; errEl.style.display = 'block'; return; }
+  if (!cs) { errEl.textContent = 'Enter your Client Secret first (Step 2).'; errEl.style.display = 'block'; return; }
+  const raw = v('f-auth-code');
+  if (!raw) { errEl.textContent = 'Paste the redirect URL from Google (or the auth code) first.'; errEl.style.display = 'block'; return; }
+
+  let authCode = raw;
+  if (authCode.startsWith('http')) {
+    try { authCode = new URL(authCode).searchParams.get('code') || authCode; } catch(_){}
+  }
+
+  btn.disabled = true;
+  spinner.style.display = 'inline-flex';
+  try {
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ code: authCode, client_id: cid, client_secret: cs, redirect_uri: 'http://localhost', grant_type: 'authorization_code' })
+    });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error_description || d.error);
+    if (!d.refresh_token) throw new Error('No refresh_token returned. Use a fresh auth code — each code can only be used once.');
+    document.getElementById('f-refresh-token').value = d.refresh_token;
+    const rtSec = document.getElementById('already-have-token');
+    if (rtSec) rtSec.style.display = 'block';
+    okEl.style.display = 'block';
+    saveData();
+  } catch(e) {
+    errEl.textContent = 'Error: ' + e.message;
+    errEl.style.display = 'block';
+  } finally {
+    btn.disabled = false;
+    spinner.style.display = 'none';
+  }
+}
+
+// ── Google auth window ────────────────────────────────────────────
+function openAuthWindow() {
+  const cid = document.getElementById('f-client-id').value.trim();
+  if (!cid) {
+    const e = document.getElementById('auth-err');
+    e.textContent = 'Enter your Client ID first.';
+    e.style.display = 'block';
+    return;
+  }
+  document.getElementById('auth-err').style.display = 'none';
+  const url = 'https://accounts.google.com/o/oauth2/auth'
+    + '?client_id=' + encodeURIComponent(cid)
+    + '&redirect_uri=' + encodeURIComponent('http://localhost')
+    + '&response_type=code&access_type=offline'
+    + '&scope=' + encodeURIComponent('https://www.googleapis.com/auth/drive')
+    + '&prompt=consent';
+  window.open(url, '_blank');
+}
+
+// ── Generate ──────────────────────────────────────────────────────
+async function handleGenerate() {
+  const errEl = document.getElementById('gen-err');
+  errEl.style.display = 'none';
+
+  const drives = getDrives();
+  if (!drives.length) { showErr('Add at least one drive.'); return; }
+
+  let payload = {
+    auth_method: authMethod,
+    site_name: v('f-site-name') || 'Google Drive Index',
+    roots: drives,
+    crypto_key: v('f-crypto-key'),
+    hmac_key: v('f-hmac-key'),
+    enable_login: document.getElementById('f-enable-login').checked,
+    users: getUsers(),
+    login_days: v('f-login-days') || '7',
+    redirect_domain: v('f-redirect-domain'),
+    enable_social_login: document.getElementById('f-enable-social').checked,
+    google_client_id_for_login: v('f-glogin-id'),
+    google_client_secret_for_login: v('f-glogin-secret'),
+    options: getOptions(),
+  };
+
+  if (authMethod === 'service_account') {
+    const saJson = v('f-sa-json');
+    if (!saJson) { showErr('Paste your Service Account JSON key file.'); return; }
+    try { JSON.parse(saJson); } catch(e) { showErr('Invalid JSON. Make sure you pasted the full contents of the key file.'); return; }
+    payload.service_account_json = saJson;
+  } else {
+    const cid = v('f-client-id'), cs = v('f-client-secret');
+    if (!cid) { showErr('Client ID is required.'); return; }
+    if (!cs) { showErr('Client Secret is required.'); return; }
+    const directToken = v('f-refresh-token');
+    const authRaw = v('f-auth-code');
+    if (!directToken && !authRaw) { showErr('Paste the redirect URL from Google (or a refresh token).'); return; }
+    let authCode = authRaw;
+    if (authCode.startsWith('http')) {
+      try { authCode = new URL(authCode).searchParams.get('code') || authCode; } catch(_){}
+    }
+    payload = { ...payload, client_id: cid, client_secret: cs, auth_code: directToken ? null : authCode, refresh_token: directToken || null };
+  }
+
+  document.getElementById('gen-btn').disabled = true;
+  document.getElementById('gen-loading').style.display = 'block';
+  document.getElementById('loading-msg').textContent = authMethod === 'service_account'
+    ? 'Generating your worker code…'
+    : 'Exchanging token & generating code…';
+
+  try {
+    // Static (GitHub Pages) build generates in the browser; the worker build posts to /generate
+    const data = typeof window.gdiGenerate === 'function'
+      ? await window.gdiGenerate(payload)
+      : await (await fetch(ORIGIN + '/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })).json();
+    if (data.error) throw new Error(data.error);
+
+    document.getElementById('code-out').textContent = data.code;
+    document.getElementById('output-card').style.display = 'block';
+    document.getElementById('output-card').scrollIntoView({ behavior: 'smooth' });
+
+    if (data.refresh_token && !payload.refresh_token) {
+      document.getElementById('token-val').textContent = data.refresh_token;
+      document.getElementById('token-section').style.display = 'block';
+    }
+    saveData();
+  } catch(e) {
+    showErr(e.message);
+  } finally {
+    document.getElementById('gen-btn').disabled = false;
+    document.getElementById('gen-loading').style.display = 'none';
+  }
+}
+
+function showErr(msg) {
+  const e = document.getElementById('gen-err');
+  e.textContent = '⚠ ' + msg;
+  e.style.display = 'block';
+}
+function v(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+function resetOutput() {
+  document.getElementById('output-card').style.display = 'none';
+  document.getElementById('token-section').style.display = 'none';
+  document.getElementById('f-auth-code').value = '';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function downloadCode() {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([document.getElementById('code-out').textContent], { type: 'text/javascript' }));
+  a.download = 'worker.js';
+  a.click();
+}
+
+// ── Copy ──────────────────────────────────────────────────────────
+document.getElementById('copy-btn').addEventListener('click', function() {
+  navigator.clipboard.writeText(document.getElementById('code-out').textContent).then(() => {
+    this.innerHTML = '<i class="bi bi-check-lg me-1"></i>Copied!';
+    setTimeout(() => { this.innerHTML = '<i class="bi bi-clipboard me-1"></i>Copy'; }, 2000);
+  });
+});
+
+// ── Persistence ───────────────────────────────────────────────────
+const PERSIST = ['f-client-id','f-client-secret','f-site-name','f-redirect-domain','f-login-days','f-glogin-id'];
+
+function saveData() {
+  try {
+    const d = { method: authMethod };
+    PERSIST.forEach(id => { d[id] = v(id); });
+    d.cryptoKey = v('f-crypto-key');
+    d.hmacKey = v('f-hmac-key');
+    d.options = getOptions();
+    localStorage.setItem(LS_KEY, JSON.stringify(d));
+  } catch(_) {}
+}
+function loadData() {
+  try {
+    const d = JSON.parse(localStorage.getItem(LS_KEY));
+    if (!d) return;
+    PERSIST.forEach(id => { const el = document.getElementById(id); if (el && d[id]) el.value = d[id]; });
+    if (d.cryptoKey) document.getElementById('f-crypto-key').value = d.cryptoKey;
+    if (d.hmacKey) document.getElementById('f-hmac-key').value = d.hmacKey;
+    if (d.method) setMethod(d.method);
+    if (d.options) setOptions(d.options);
+  } catch(_) {}
+}
+function clearSaved() {
+  localStorage.removeItem(LS_KEY);
+  PERSIST.forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  document.getElementById('f-site-name').value = 'Google Drive Index';
+  document.getElementById('f-login-days').value = '7';
+  setOptions(null);
+  regenKey('f-crypto-key', 32);
+  regenKey('f-hmac-key', 32);
+  alert('Saved data cleared.');
+}
+PERSIST.forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', saveData); });
+renderOptions();
+document.querySelectorAll('[id^="opt-"]').forEach(function(box) { box.addEventListener('change', saveData); box.addEventListener('input', saveData); });
+
+// ── Init ──────────────────────────────────────────────────────────
+document.getElementById('yr').textContent = new Date().getFullYear();
+loadData();
+if (!v('f-crypto-key')) regenKey('f-crypto-key', 32);
+if (!v('f-hmac-key')) regenKey('f-hmac-key', 32);
+if (!document.querySelectorAll('.drive-row').length) addDrive('root', 'My Drive');
+</script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" crossorigin="anonymous"></script>
+</body>
+</html>`;
+
+  return new Response(html, {
+    headers: { 'Content-Type': 'text/html;charset=UTF-8' },
+  });
+}

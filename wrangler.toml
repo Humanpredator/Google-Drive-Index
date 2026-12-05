@@ -1,0 +1,26 @@
+name = "google-drive-index"
+main = "dist/worker.js"
+compatibility_date = "2024-09-23"
+
+# Builds dist/worker.js (UI embedded) before every `wrangler dev` / `wrangler deploy`,
+# and rebuilds when anything in src/ changes during dev.
+[build]
+command = "node scripts/build.js"
+watch_dir = ["src", "generator"]
+
+[dev]
+port = 8787
+
+# KV namespace — only needed for login_database = "KV", single_session or ip_changed_action.
+# Create your own with `npx wrangler kv namespace create ENV` and paste the ids here.
+# [[kv_namespaces]]
+# binding = "ENV"
+# id = "your-kv-namespace-id"
+
+# D1 database — only needed for login_database = "D1".
+#   npx wrangler d1 create gdi-users
+#   npx wrangler d1 execute gdi-users --file=./schema.sql
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "gdi-users"
+# database_id = "your-d1-database-id"
