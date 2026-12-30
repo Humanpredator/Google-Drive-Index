@@ -53,7 +53,9 @@ You can also edit the config block at the top of [`dist/worker.js`](dist/worker.
 
 The button copies this repo to your account and asks for the settings. To connect your own fork instead, go to **Workers & Pages → Create → Import a repository** and set the **Deploy command** to `npm run deploy`.
 
-You don't need the values up front. The first deploy adds placeholder secrets, and your site shows a setup page listing what is missing. Open the Worker's **Settings → Variables and Secrets**, replace `CLIENT_ID`, `CLIENT_SECRET`, `REFRESH_TOKEN` and `DRIVE_ID`, and select **Deploy**. Later deploys never change what you entered.
+You don't need the values up front. The first deploy adds placeholder secrets, and your site shows a setup page listing what is missing. Open the Worker's **Settings → Variables and Secrets**, replace `CLIENT_ID`, `CLIENT_SECRET` and `REFRESH_TOKEN`, and select **Deploy**. Later deploys never change what you entered.
+
+The site lists **all of My Drive** by default. To share only one folder, set `DRIVE_ID` to its ID before you add the other values. See [Environment variables](#environment-variables) for everything you can set.
 
 For a private site, also set `ENABLE_LOGIN` to `true` and choose an `ADMIN_PASSWORD`. The username is `admin`.
 
@@ -63,7 +65,7 @@ With the default deploy command `npx wrangler deploy` the site works the same, b
 
 1. In Google Cloud Console, enable the **Google Drive API** and create an OAuth client ID of type **Desktop app**. That gives you `CLIENT_ID` and `CLIENT_SECRET`.
 2. `REFRESH_TOKEN`: use the sign-in step of the [generator](https://humanpredator.github.io/Google-Drive-Index/), which needs only a browser. With the code on your computer, `npm run login` gets it for you.
-3. `DRIVE_ID`: the last part of the folder's address in Google Drive, or `root` for all of My Drive.
+3. `DRIVE_ID` (optional): the last part of the folder's address in Google Drive. Without it, the site lists all of My Drive.
 
 If the OAuth consent screen is still in **Testing**, Google ends the refresh token after 7 days. Publish the app to avoid that.
 
@@ -77,7 +79,7 @@ npm run deploy
 
 `npm run login` stores your answers and the refresh token as secrets on your own Cloudflare Worker. Nothing is saved in the project folder. It asks Google for read-only access.
 
-To update later, pull the new code and run `npm run deploy`. It keeps your settings. Change them any time in the Cloudflare dashboard under **Settings → Variables and Secrets**: every value written as `env('NAME', …)` in the config can be set there. Run `npm run login` again only for a new refresh token, Google client or drive.
+To update later, pull the new code and run `npm run deploy`. It keeps your settings. Change them any time in the Cloudflare dashboard under **Settings → Variables and Secrets**: see [Environment variables](#environment-variables) for the full list. Run `npm run login` again only for a new refresh token, Google client or drive.
 
 The Worker's name is set in [`wrangler.toml`](wrangler.toml).
 
@@ -110,6 +112,29 @@ npm run dev:generator            # generator at http://localhost:8788
 | `scripts/cloudflare.js` | Shared by the two scripts above |
 | `scripts/keys.js` | `npm run keys` prints fresh encryption keys |
 | `schema.sql` | Users table for `login_database: "D1"` |
+
+## Environment variables
+
+For sites deployed from Git or from your computer. Set them in the Cloudflare dashboard under the Worker's **Settings → Variables and Secrets**, or in `.dev.vars` when running locally. Your code doesn't change, and later deploys keep them. An empty value or `replace-me` counts as not set.
+
+| Name | Needed | Default | What it does |
+|---|---|---|---|
+| `CLIENT_ID` | Yes | | Google OAuth client ID |
+| `CLIENT_SECRET` | Yes | | Google OAuth client secret |
+| `REFRESH_TOKEN` | Yes | | Google refresh token for that client |
+| `DRIVE_ID` | No | `root` | What to list: `root` for all of My Drive, or the ID of a folder or shared drive |
+| `DRIVE_NAME` | No | `My Drive` | Name shown for that drive. `npm run login` fills in the real name |
+| `DRIVE_TYPE` | No | Worked out from `DRIVE_ID` | `root`, `folder` or `shared_drive`. Set it only if a shared drive doesn't open |
+| `SITE_NAME` | No | `Google Drive Index` | Site title |
+| `ENABLE_LOGIN` | No | `false` | `true` asks visitors to sign in. The username is `admin` |
+| `ADMIN_PASSWORD` | With login | | Password for `admin` |
+| `CRYPTO_BASE_KEY` | No | Created for you | Encrypts links and sessions, 64 hex characters. Changing it signs everyone out and ends existing download links |
+| `HMAC_BASE_KEY` | No | Created for you | Signs links and sessions, 64 hex characters. Same effect when changed |
+| `GDI_ENV` | No | `production` | `development` shows visitors the real error message instead of a general one |
+
+Use the **Secret** type for `CLIENT_SECRET`, `REFRESH_TOKEN`, `ADMIN_PASSWORD` and the two keys.
+
+Everything else, such as the theme, video player and more users, is set in the code (below) or on the generator page. Code from the generator already contains your values, so change those by generating it again.
 
 ## Configuration
 

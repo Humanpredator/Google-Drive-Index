@@ -20,7 +20,7 @@
       "CLIENT_ID": { "description": "Your Google OAuth client ID" },
       "CLIENT_SECRET": { "description": "Your Google OAuth client secret" },
       "REFRESH_TOKEN": { "description": "The refresh token for that client. You can also leave replace-me and add it after deploying." },
-      "DRIVE_ID": { "description": "The ID of the folder or shared drive to list, or root for all of My Drive" },
+      "DRIVE_ID": { "description": "root lists all of My Drive. To share only one folder or shared drive, enter its ID" },
       "ENABLE_LOGIN": { "description": "true to ask visitors to sign in as admin, false for a public site" },
       "ADMIN_PASSWORD": { "description": "The admin password, needed when ENABLE_LOGIN is true" },
       "CRYPTO_BASE_KEY": { "description": "64 hex characters. Leave replace-me to derive it from your Google values" },

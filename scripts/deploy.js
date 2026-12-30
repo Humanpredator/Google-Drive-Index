@@ -24,7 +24,7 @@ function placeholders() {
   if (existing.has('REFRESH_TOKEN')) return {}; // already set up
   const key = () => randomBytes(32).toString('hex');
   const all = {
-    CLIENT_ID: PLACEHOLDER, CLIENT_SECRET: PLACEHOLDER, REFRESH_TOKEN: PLACEHOLDER, DRIVE_ID: PLACEHOLDER,
+    CLIENT_ID: PLACEHOLDER, CLIENT_SECRET: PLACEHOLDER, REFRESH_TOKEN: PLACEHOLDER, DRIVE_ID: 'root',
     ENABLE_LOGIN: 'false', ADMIN_PASSWORD: PLACEHOLDER, CRYPTO_BASE_KEY: key(), HMAC_BASE_KEY: key(),
   };
   return Object.fromEntries(Object.entries(all).filter(([k]) => !existing.has(k)));
@@ -37,7 +37,7 @@ function localValues() {
     const value = m && (m[2] ?? m[3] ?? m[4] ?? '').trim();
     if (value && value !== PLACEHOLDER && m[1] !== 'GDI_ENV') values[m[1]] = value;
   }
-  const missing = ['CLIENT_ID', 'CLIENT_SECRET', 'REFRESH_TOKEN', 'DRIVE_ID'].filter(k => !values[k]);
+  const missing = ['CLIENT_ID', 'CLIENT_SECRET', 'REFRESH_TOKEN'].filter(k => !values[k]);
   if (missing.length) {
     console.error(`\n.dev.vars is missing ${missing.join(', ')}.${missing.includes('REFRESH_TOKEN') ? ' Run "npm run login" to get the refresh token.' : ''}\n`);
     process.exit(1);

@@ -34,9 +34,9 @@ let client_secret;
 let drive_id; // empty: keep what the Worker has
 let existing = new Set();
 
-async function askFor(label, saved, valid, help, hidden) {
+async function askFor(label, saved, valid, help, hidden) { // `saved` is used when the answer is empty
   for (;;) {
-    const answer = await ask(`${label}${saved ? ' (Enter to keep the saved one)' : ''}: `, hidden) || saved;
+    const answer = await ask(`${label}${saved && saved !== 'root' ? ' (Enter to keep the saved one)' : ''}: `, hidden) || saved;
     if (valid(answer)) return answer;
     console.log('  ' + help);
   }
@@ -49,7 +49,8 @@ async function questions() {
   client_id = await askFor('Client ID', get('CLIENT_ID'), v => /^[\w-]+\.apps\.googleusercontent\.com$/.test(v), 'It ends with .apps.googleusercontent.com');
   client_secret = await askFor('Client secret (hidden)', get('CLIENT_SECRET'), v => /^\S+$/.test(v), 'Paste the client secret, then press Enter.', true);
   const keep = !local && existing.has('DRIVE_ID');
-  drive_id = driveId(await askFor(`Drive or folder ID, or its address${keep ? ' (Enter to keep the current one)' : ' (root for all of My Drive)'}`, get('DRIVE_ID'),
+  const hint = keep ? ' (Enter to keep the current one)' : /^(root)?$/.test(get('DRIVE_ID')) ? ' (Enter for all of My Drive)' : '';
+  drive_id = driveId(await askFor(`Drive or folder ID, or its address${hint}`, get('DRIVE_ID') || (keep ? '' : 'root'),
     v => (keep && !v) || /^(root|[\w-]{10,})$/.test(driveId(v)), 'Paste the address of the folder in Google Drive, or type root.'));
   closeQuestions();
 }
@@ -78,7 +79,10 @@ async function finish(code) {
     if (!shared.ok && item.data.mimeType !== 'application/vnd.google-apps.folder') throw new Error('That ID is a file, not a folder. Nothing was saved.');
     const sameDrive = drive_id === get('DRIVE_ID');
     found.DRIVE_ID = drive_id;
-    found.DRIVE_TYPE = shared.ok ? 'shared_drive' : drive_id === 'root' ? 'root' : 'folder';
+    // The Worker works out the type from the ID. Storing it only when needed lets people change DRIVE_ID alone later.
+    const type = shared.ok ? 'shared_drive' : drive_id === 'root' ? 'root' : 'folder';
+    const guess = drive_id === 'root' ? 'root' : /^0A[\w-]{17}$/.test(drive_id) ? 'shared_drive' : 'folder';
+    if (type !== guess || existing.has('DRIVE_TYPE') || get('DRIVE_TYPE')) found.DRIVE_TYPE = type;
     found.DRIVE_NAME = (sameDrive && get('DRIVE_NAME')) || item.data.name;
     listed = `the ${shared.ok ? 'shared drive' : 'folder'} "${item.data.name}"`;
   }

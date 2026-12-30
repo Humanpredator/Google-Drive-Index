@@ -5,7 +5,7 @@ CLIENT_ID="replace-me"
 CLIENT_SECRET="replace-me"
 REFRESH_TOKEN="replace-me"
 # The ID of a folder or shared drive, or "root" for all of My Drive
-DRIVE_ID="replace-me"
+DRIVE_ID="root"
 # "true" asks visitors to sign in as "admin" with ADMIN_PASSWORD
 ENABLE_LOGIN="false"
 ADMIN_PASSWORD="replace-me"

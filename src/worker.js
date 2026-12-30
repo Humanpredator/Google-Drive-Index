@@ -717,10 +717,6 @@ function missingSettings() {
     if (!authConfig.client_secret) missing.push(['CLIENT_SECRET', 'Your Google OAuth client secret']);
     if (!authConfig.refresh_token) missing.push(['REFRESH_TOKEN', 'The refresh token for that client']);
   }
-  // Never fall back to all of My Drive just because the placeholder was overlooked.
-  // Only matters for sites set up through variables, not for a config written in this file.
-  const viaVariables = !authConfig.service_account && (!authConfig.refresh_token || authConfig.refresh_token === bindings.REFRESH_TOKEN);
-  if (viaVariables && bindings.DRIVE_ID === 'replace-me') missing.push(['DRIVE_ID', 'The ID of the folder or shared drive to list, or root for all of My Drive']);
   if (authConfig.enable_login && authConfig.login_database === 'Local' && authConfig.users_list.some(u => u.password === 'change-me')) {
     missing.push(['ADMIN_PASSWORD', 'A password for the user "admin"']);
   }
@@ -732,6 +728,7 @@ function setupPage(missing) {
 <h1>Almost there</h1>
 <p class="muted">The site is deployed. Add these settings to connect it to Google Drive:</p>
 <ul>${missing.map(([name, what]) => `<li><code>${name}</code><span class="muted">${escHtml(what)}</span></li>`).join('')}</ul>
+${authConfig.roots.some(r => r.id === 'root') ? '<p class="muted">The site will list all of My Drive. To share only one folder, also set <code>DRIVE_ID</code> to its ID.</p>' : ''}
 <ol class="muted">
 <li>Open your Worker in the Cloudflare dashboard.</li>
 <li>Go to <b>Settings</b>, then <b>Variables and Secrets</b>.</li>
