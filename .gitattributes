@@ -1,0 +1,4 @@
+# Built files always use LF, so building on Windows does not make Git see them as changed.
+dist/*.js text eol=lf
+docs/*.js text eol=lf
+docs/*.html text eol=lf
