@@ -3,6 +3,7 @@
 // Build with `npm run build` → dist/generator.js (the worker template is embedded).
 
 const GDI_VERSION = '3.0.0'; // set by the build script
+const GDI_BUILD = 'dev'; // set by the build script
 const WORKER_TEMPLATE = null; // @@WORKER_TEMPLATE@@ replaced with dist/worker.js by the build script
 // Fallback for an unbuilt generator: a URL serving a built dist/worker.js (TEMPLATE_URL variable).
 const WORKER_JS_URL = (typeof TEMPLATE_URL !== 'undefined' && TEMPLATE_URL) || '';
@@ -630,7 +631,7 @@ async function servePage(request) {
 <header class="topbar">
   <div class="topbar-in">
     <a class="brand" href="./"><span class="logo">${I('folder')}</span>GDI Generator</a>
-    <span class="chip">v${GDI_VERSION}</span>
+    <span class="chip" title="The first line of the generated code and your site's footer show the same build">v${GDI_VERSION} · build ${GDI_BUILD}</span>
     <span class="spacer"></span>
     <a class="icon-btn" href="https://github.com/Humanpredator/Google-Drive-Index" target="_blank" rel="noopener" title="Source on GitHub">${I('github')}</a>
     <button class="icon-btn" type="button" id="theme-btn" onclick="toggleTheme()" title="Toggle theme">${I('moon')}</button>

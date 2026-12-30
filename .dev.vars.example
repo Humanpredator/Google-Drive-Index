@@ -1,11 +1,14 @@
-# Copy to .dev.vars for `npm run dev`. .dev.vars is git-ignored; never commit real values.
-GDI_ENV="development"
-CLIENT_ID="your-client-id.apps.googleusercontent.com"
-CLIENT_SECRET="your-client-secret"
-REFRESH_TOKEN="your-refresh-token"
-# Generate with: npm run keys
-CRYPTO_BASE_KEY=""
-HMAC_BASE_KEY=""
-# Optional: turn on the login screen locally (user "admin")
-# ENABLE_LOGIN="true"
-# ADMIN_PASSWORD="choose-a-password"
+# Settings for running the site on your computer with "npm run dev". You don't need this file to deploy.
+# Copy to .dev.vars, then run "npm run login" to fill it in. .dev.vars is git-ignored; never commit real values.
+# "replace-me" means "not set yet".
+CLIENT_ID="replace-me"
+CLIENT_SECRET="replace-me"
+REFRESH_TOKEN="replace-me"
+# The ID of a folder or shared drive, or "root" for all of My Drive
+DRIVE_ID="replace-me"
+# "true" asks visitors to sign in as "admin" with ADMIN_PASSWORD
+ENABLE_LOGIN="false"
+ADMIN_PASSWORD="replace-me"
+# Filled in by "npm run login"
+CRYPTO_BASE_KEY="replace-me"
+HMAC_BASE_KEY="replace-me"

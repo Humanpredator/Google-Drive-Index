@@ -1,6 +1,6 @@
 {
   "name": "@googledrive/index",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Google Drive Index - a serverless Google Drive directory listing on Cloudflare Workers",
   "private": true,
   "main": "dist/worker.js",
@@ -9,10 +9,23 @@
     "dev:generator": "wrangler dev -c wrangler.generator.toml --port 8788",
     "dev:pages": "node scripts/build.js && node scripts/serve-docs.js",
     "build": "node scripts/build.js",
-    "deploy": "wrangler deploy",
+    "login": "node scripts/login.js",
+    "deploy": "node scripts/deploy.js",
     "keys": "node scripts/keys.js",
     "lint": "eslint src/ generator/ scripts/",
     "format": "prettier --write \"src/**/*.{js,css}\" \"scripts/**/*.js\""
+  },
+  "cloudflare": {
+    "bindings": {
+      "CLIENT_ID": { "description": "Your Google OAuth client ID" },
+      "CLIENT_SECRET": { "description": "Your Google OAuth client secret" },
+      "REFRESH_TOKEN": { "description": "The refresh token for that client. You can also leave replace-me and add it after deploying." },
+      "DRIVE_ID": { "description": "The ID of the folder or shared drive to list, or root for all of My Drive" },
+      "ENABLE_LOGIN": { "description": "true to ask visitors to sign in as admin, false for a public site" },
+      "ADMIN_PASSWORD": { "description": "The admin password, needed when ENABLE_LOGIN is true" },
+      "CRYPTO_BASE_KEY": { "description": "64 hex characters. Leave replace-me to derive it from your Google values" },
+      "HMAC_BASE_KEY": { "description": "64 hex characters. Leave replace-me to derive it from your Google values" }
+    }
   },
   "keywords": [
     "google-drive",

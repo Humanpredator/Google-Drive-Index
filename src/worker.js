@@ -12,7 +12,7 @@ import { env as bindings } from 'cloudflare:workers';
 
 const env = (name, fallback) => {
   const v = bindings[name];
-  return v !== undefined && v !== null && v !== '' ? v : fallback;
+  return v !== undefined && v !== null && v !== '' && v !== 'replace-me' ? v : fallback; // placeholder set by scripts/deploy.js
 };
 const envBool = (name, fallback) => {
   const v = env(name, undefined);
@@ -36,8 +36,10 @@ const domain_for_dl = domains_for_dl[Math.floor(Math.random() * domains_for_dl.l
 const blocked_region = []; // ISO country codes to block, e.g. ['IN', 'US']
 const blocked_asn = []; // ASN numbers to block, e.g. [16509]
 
+const drive_id = env('DRIVE_ID', 'root'); // 'root' for all of My Drive, or the ID of a folder or shared drive
+
 const authConfig = {
-  "siteName": "Google Drive Index", // Website name
+  "siteName": env('SITE_NAME', 'Google Drive Index'), // Website name
   "client_id": env('CLIENT_ID', ''), // OAuth client ID from Google Cloud Console
   "client_secret": env('CLIENT_SECRET', ''), // OAuth client secret
   "refresh_token": env('REFRESH_TOKEN', ''), // OAuth refresh token
@@ -71,9 +73,9 @@ const authConfig = {
   ],
   "roots": [
     {
-      "id": "root",
-      "type": "root", // "root" (My Drive) | "folder" | "shared_drive"
-      "name": "My Drive",
+      "id": drive_id,
+      "type": env('DRIVE_TYPE', drive_id === 'root' ? 'root' : /^0A[\w-]{17}$/.test(drive_id) ? 'shared_drive' : 'folder'), // "root" (My Drive) | "folder" | "shared_drive"
+      "name": env('DRIVE_NAME', 'My Drive'),
       "protect_file_link": false // only allow this drive's downloads when opened from this site
     }
   ]
@@ -138,6 +140,7 @@ const player_config = {
 // ============================================================================
 
 const GDI_VERSION = '3.0.0';
+const GDI_BUILD = 'dev'; // short fingerprint of this code, set by the build script
 const GDI_ASSETS = null; // @@GDI_ASSETS@@ replaced with the embedded UI by `npm run build`
 const dev_mode = env('GDI_ENV', environment) !== 'production';
 
@@ -657,7 +660,7 @@ function themeBoot() {
 function head(title) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="robots" content="noindex,nofollow"><meta name="color-scheme" content="dark light">
+<meta name="robots" content="noindex,nofollow"><meta name="generator" content="Google Drive Index ${GDI_VERSION} (${GDI_BUILD})"><meta name="color-scheme" content="dark light">
 <title>${escHtml(title)}</title><link rel="icon" href="${escHtml(uiConfig.favicon || DEFAULT_FAVICON)}">
 ${themeBoot()}<link rel="stylesheet" href="${assetUrl('css')}">`;
 }
@@ -666,7 +669,7 @@ function shell(model = {}, extra = {}) {
   // Date at startup is frozen at 1970 in Workers, so resolve the year per request.
   const year = Number(uiConfig.copyright_year) > 1970 ? uiConfig.copyright_year : new Date().getFullYear();
   const boot = {
-    ui: { ...uiConfig, copyright_year: year }, player: player_config, version: GDI_VERSION, siteName: authConfig.siteName,
+    ui: { ...uiConfig, copyright_year: year }, player: player_config, version: GDI_VERSION, build: GDI_BUILD, siteName: authConfig.siteName,
     drives: authConfig.roots.map(r => r.name), login: !!authConfig.enable_login, model, ...extra,
   };
   return `${head(authConfig.siteName)}
@@ -700,6 +703,44 @@ if(d.ok){location.href=d.redirect||'/';return}e.textContent=d.message||'Sign in 
 function messagePage(title, message, status = 200, action = '') {
   return htmlResponse(`${head(title)}</head><body class="auth"><main class="auth-card center">
 <h1>${escHtml(title)}</h1><p class="muted">${escHtml(message)}</p>${action}</main></body></html>`, status);
+}
+
+// ---------------------------------------------------------------------------
+// First-time setup
+// ---------------------------------------------------------------------------
+// Settings that still have to be filled in before the site can work, as [name, what to enter].
+function missingSettings() {
+  const own = r => r.service_account || r.refresh_token;
+  const missing = [];
+  if (!authConfig.service_account && !authConfig.roots.every(own)) {
+    if (!authConfig.client_id) missing.push(['CLIENT_ID', 'Your Google OAuth client ID']);
+    if (!authConfig.client_secret) missing.push(['CLIENT_SECRET', 'Your Google OAuth client secret']);
+    if (!authConfig.refresh_token) missing.push(['REFRESH_TOKEN', 'The refresh token for that client']);
+  }
+  // Never fall back to all of My Drive just because the placeholder was overlooked.
+  // Only matters for sites set up through variables, not for a config written in this file.
+  const viaVariables = !authConfig.service_account && (!authConfig.refresh_token || authConfig.refresh_token === bindings.REFRESH_TOKEN);
+  if (viaVariables && bindings.DRIVE_ID === 'replace-me') missing.push(['DRIVE_ID', 'The ID of the folder or shared drive to list, or root for all of My Drive']);
+  if (authConfig.enable_login && authConfig.login_database === 'Local' && authConfig.users_list.some(u => u.password === 'change-me')) {
+    missing.push(['ADMIN_PASSWORD', 'A password for the user "admin"']);
+  }
+  return missing;
+}
+
+function setupPage(missing) {
+  return htmlResponse(`${head('Finish setup')}</head><body class="auth"><main class="auth-card setup">
+<h1>Almost there</h1>
+<p class="muted">The site is deployed. Add these settings to connect it to Google Drive:</p>
+<ul>${missing.map(([name, what]) => `<li><code>${name}</code><span class="muted">${escHtml(what)}</span></li>`).join('')}</ul>
+<ol class="muted">
+<li>Open your Worker in the Cloudflare dashboard.</li>
+<li>Go to <b>Settings</b>, then <b>Variables and Secrets</b>.</li>
+<li>Edit each one above, or add it as a secret if it isn't there, and select <b>Deploy</b>.</li>
+<li>Reload this page.</li>
+</ol>
+<a class="btn btn-primary btn-block" href="https://dash.cloudflare.com/?to=/:account/workers-and-pages" target="_blank" rel="noopener">Open Cloudflare dashboard</a>
+<a class="btn btn-block" href="https://github.com/Humanpredator/Google-Drive-Index#get-the-google-values" target="_blank" rel="noopener">Where do I get these values?</a>
+</main></body></html>`, 503, { 'Cache-Control': 'no-store' });
 }
 
 // ---------------------------------------------------------------------------
@@ -808,6 +849,12 @@ async function handleRequest(request) {
   const region = (request.headers.get('cf-ipcountry') || '').toUpperCase();
   if ((region && blocked_region.includes(region)) || (request.cf?.asn && blocked_asn.includes(request.cf.asn))) {
     return messagePage('Access denied', 'This site is not available in your region.', 403);
+  }
+
+  const missing = missingSettings();
+  if (missing.length) {
+    if (method === 'POST') return json({ ok: false, error: { code: 503, message: 'This site is not set up yet.' } }, 503);
+    return setupPage(missing);
   }
 
   if (path === '/logout') return redirect(authConfig.enable_login ? '/login' : '/', { 'Set-Cookie': clearSession });

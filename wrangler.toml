@@ -1,6 +1,7 @@
-name = "google-drive-index"
+name = "mydrive" # your site becomes https://mydrive.<your-subdomain>.workers.dev
 main = "dist/worker.js"
 compatibility_date = "2024-09-23"
+keep_vars = true # keep variables added in the Cloudflare dashboard when deploying again
 
 # Builds dist/worker.js (UI embedded) before every `wrangler dev` / `wrangler deploy`,
 # and rebuilds when anything in src/ changes during dev.

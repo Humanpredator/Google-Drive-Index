@@ -27,6 +27,7 @@ temp/sa.json
 temp/*.json
 **/service-account*.json
 **/credentials*.json
+**/client_secret*.json
 
 # ===========================================
 # Cloudflare Workers

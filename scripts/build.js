@@ -30,9 +30,12 @@ const css = esbuild.transformSync(read('src/app.css'), { loader: 'css', minify: 
 const hash = crypto.createHash('sha256').update(js + css + version).digest('hex').slice(0, 10);
 
 let worker = read('src/worker.js');
+// Changes whenever the code changes, so a generated or deployed worker can be matched to a build.
+const build = crypto.createHash('sha256').update(worker + js + css + version).digest('hex').slice(0, 7);
+worker = replaceOnce(worker, /const GDI_BUILD = '[^']*';/, `const GDI_BUILD = '${build}';`, 'GDI_BUILD');
 worker = replaceOnce(worker, /const GDI_VERSION = '[^']*';/, `const GDI_VERSION = '${version}';`, 'GDI_VERSION');
 worker = replaceOnce(worker, /"version": "[^"]*", \/\/ do not edit/, `"version": "${version}", // do not edit`, 'uiConfig.version');
-worker = replaceOnce(worker, /^\/\/ Google Drive Index \(GDI\) v[\d.]+/m, `// Google Drive Index (GDI) v${version}`, 'header');
+worker = replaceOnce(worker, /^\/\/ Google Drive Index \(GDI\) v[\d.]+/m, `// Google Drive Index (GDI) v${version} · build ${build}`, 'header');
 worker = replaceOnce(
   worker,
   /const GDI_ASSETS = null;[^\n]*/,
@@ -43,6 +46,7 @@ write('dist/worker.js', worker);
 
 let generator = read('generator/worker.js');
 generator = replaceOnce(generator, /const GDI_VERSION = '[^']*';/, `const GDI_VERSION = '${version}';`, 'generator GDI_VERSION');
+generator = replaceOnce(generator, /const GDI_BUILD = '[^']*';/, `const GDI_BUILD = '${build}';`, 'generator GDI_BUILD');
 generator = replaceOnce(generator, /const WORKER_TEMPLATE = null;[^\n]*/, `const WORKER_TEMPLATE = ${JSON.stringify(worker)};`, 'WORKER_TEMPLATE');
 write('dist/generator.js', generator);
 
@@ -61,5 +65,5 @@ async function buildStaticGenerator() {
 }
 
 buildStaticGenerator()
-  .then(() => console.log(`GDI v${version}: dist/worker.js ${kb(worker)} (UI ${kb(js)} js + ${kb(css)} css), dist/generator.js ${kb(generator)}, docs/ (GitHub Pages generator)`))
+  .then(() => console.log(`GDI v${version} build ${build}: dist/worker.js ${kb(worker)} (UI ${kb(js)} js + ${kb(css)} css), dist/generator.js ${kb(generator)}, docs/ (GitHub Pages generator)`))
   .catch(err => { console.error(err); process.exit(1); });

@@ -21,6 +21,14 @@ A fast, serverless Google Drive directory listing that runs on **Cloudflare Work
 - Optional login with local users, KV or D1, and optional "Sign in with Google"
 - Region and ASN blocking, direct-link protection, per-folder `.password` files (see [Access rules](#access-rules))
 
+## Which way should I deploy?
+
+| | Good for | You need | To update |
+|---|---|---|---|
+| [Copy and paste](#deploy-copy-and-paste) | No coding at all | A browser | Generate the code again and paste it |
+| [From Git](#deploy-from-git-with-cloudflare) | No tools to install | A browser and a GitHub account | Sync your fork; change settings in Cloudflare |
+| [From your computer](#deploy-from-your-computer-with-wrangler) | Changing the code | Node.js | Pull and run `npm run deploy`; change settings in Cloudflare |
+
 ## Deploy: copy and paste
 
 1. Open the **generator**: **https://humanpredator.github.io/Google-Drive-Index/**
@@ -39,30 +47,52 @@ You can also edit the config block at the top of [`dist/worker.js`](dist/worker.
 - **Locally:** `npm run dev:generator` (Worker version) or `npm run dev:pages` (GitHub Pages version at http://localhost:8789).
 - **Your own GitHub Pages copy:** fork this repo, then go to **Settings → Pages**, choose **Deploy from a branch**, select `main` and `/docs`, and save.
 
-## Deploy with Wrangler
+## Deploy from Git with Cloudflare
 
-```bash
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Humanpredator/Google-Drive-Index)
+
+The button copies this repo to your account and asks for the settings. To connect your own fork instead, go to **Workers & Pages → Create → Import a repository** and set the **Deploy command** to `npm run deploy`.
+
+You don't need the values up front. The first deploy adds placeholder secrets, and your site shows a setup page listing what is missing. Open the Worker's **Settings → Variables and Secrets**, replace `CLIENT_ID`, `CLIENT_SECRET`, `REFRESH_TOKEN` and `DRIVE_ID`, and select **Deploy**. Later deploys never change what you entered.
+
+For a private site, also set `ENABLE_LOGIN` to `true` and choose an `ADMIN_PASSWORD`. The username is `admin`.
+
+With the default deploy command `npx wrangler deploy` the site works the same, but no placeholders are created: add the secrets yourself using the names above.
+
+### Get the Google values
+
+1. In Google Cloud Console, enable the **Google Drive API** and create an OAuth client ID of type **Desktop app**. That gives you `CLIENT_ID` and `CLIENT_SECRET`.
+2. `REFRESH_TOKEN`: use the sign-in step of the [generator](https://humanpredator.github.io/Google-Drive-Index/), which needs only a browser. With the code on your computer, `npm run login` gets it for you.
+3. `DRIVE_ID`: the last part of the folder's address in Google Drive, or `root` for all of My Drive.
+
+If the OAuth consent screen is still in **Testing**, Google ends the refresh token after 7 days. Publish the app to avoid that.
+
+## Deploy from your computer with Wrangler
+
+```sh
 npm install
-npx wrangler secret put CLIENT_ID
-npx wrangler secret put CLIENT_SECRET
-npx wrangler secret put REFRESH_TOKEN
-npx wrangler secret put CRYPTO_BASE_KEY   # values from: npm run keys
-npx wrangler secret put HMAC_BASE_KEY
+npm run login    # asks for your client ID, client secret and drive, then opens Google sign-in
 npm run deploy
 ```
 
-Every value written as `env('NAME', …)` in the config can come from a Worker variable or secret, so credentials never have to live in the code.
+`npm run login` stores your answers and the refresh token as secrets on your own Cloudflare Worker. Nothing is saved in the project folder. It asks Google for read-only access.
+
+To update later, pull the new code and run `npm run deploy`. It keeps your settings. Change them any time in the Cloudflare dashboard under **Settings → Variables and Secrets**: every value written as `env('NAME', …)` in the config can be set there. Run `npm run login` again only for a new refresh token, Google client or drive.
+
+The Worker's name is set in [`wrangler.toml`](wrangler.toml).
+
+**Which build is running?** The generator page, the first line of the generated code and your site's footer all show the version and a build number, such as `v3.1.0 (1a2b3c4)`. Matching numbers mean the same code. Settings don't affect the number.
 
 ## Local development
 
 ```bash
 npm install
-cp .dev.vars.example .dev.vars   # add your CLIENT_ID / CLIENT_SECRET / REFRESH_TOKEN
+cp .dev.vars.example .dev.vars   # then: npm run login
 npm run dev                      # http://localhost:8787
 npm run dev:generator            # generator at http://localhost:8788
 ```
 
-`wrangler dev` runs `npm run build` first and rebuilds whenever `src/` or `generator/` changes. `.dev.vars` is git-ignored. Run `npm run build` and commit `dist/` and `docs/` after any change, so the paste-ready files and the hosted generator stay current.
+`wrangler dev` runs `npm run build` first and rebuilds whenever `src/` or `generator/` changes. `.dev.vars` holds your settings for running locally and is git-ignored. While it exists, `npm run login` saves there and `npm run deploy` uploads its values, replacing the ones in Cloudflare. Run `npm run build` and commit `dist/` and `docs/` after any change, so the paste-ready files and the hosted generator stay current.
 
 ## Project layout
 
@@ -75,6 +105,9 @@ npm run dev:generator            # generator at http://localhost:8788
 | `scripts/build.js` | Builds `dist/worker.js` (UI embedded), `dist/generator.js` (template embedded) and `docs/` (generator for GitHub Pages) |
 | `dist/` | Built, paste-ready workers (committed) |
 | `docs/` | Built static generator served by GitHub Pages (committed) |
+| `scripts/deploy.js` | `npm run deploy` deploys and keeps your settings, or adds placeholder secrets to a Worker that isn't set up |
+| `scripts/login.js` | `npm run login` asks for your Google values, signs in and stores them as Worker secrets |
+| `scripts/cloudflare.js` | Shared by the two scripts above |
 | `scripts/keys.js` | `npm run keys` prints fresh encryption keys |
 | `schema.sql` | Users table for `login_database: "D1"` |
 

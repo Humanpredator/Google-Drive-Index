@@ -293,7 +293,7 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
 <footer class="footer"${UI.hide_footer ? ' hidden' : ''}>
   <div class="container footer-inner">
     <span>© ${esc(UI.copyright_year || new Date().getFullYear())} ${UI.company_link ? `<a href="${esc(UI.company_link)}" target="_blank" rel="noopener">${esc(UI.company_name || G.siteName)}</a>` : esc(UI.company_name || G.siteName)}</span>
-    ${UI.credit ? `<span class="muted">Powered by <a href="https://gitlab.com/GoogleDriveIndex/Google-Drive-Index" target="_blank" rel="noopener">Google Drive Index</a></span>` : ''}
+    ${UI.credit ? `<span class="muted">Powered by <a href="https://gitlab.com/GoogleDriveIndex/Google-Drive-Index" target="_blank" rel="noopener">Google Drive Index</a> v${esc(G.version)} (${esc(G.build)})</span>` : ''}
   </div>
 </footer>
 <div class="selbar" id="selbar" hidden>
