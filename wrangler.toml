@@ -19,7 +19,7 @@ port = 8787
 
 # D1 database — only needed for login_database = "D1".
 #   npx wrangler d1 create gdi-users
-#   npx wrangler d1 execute gdi-users --file=./schema.sql
+#   npx wrangler d1 execute gdi-users --remote --file=./schema.sql   (use --local for `npm run dev`)
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "gdi-users"

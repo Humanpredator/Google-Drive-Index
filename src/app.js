@@ -31,7 +31,8 @@
   const formatDate = (d, long) => { if (!d) return ''; const t = new Date(d); return isNaN(t) ? '' : (long ? dateTimeFmt : dateFmt).format(t); };
 
   const absLink = link => (UI.second_domain_for_dl && UI.downloaddomain ? UI.downloaddomain : location.origin) + link;
-  const localLink = link => location.origin + link; // for previews that must stay same-origin
+  const localLink = link => location.origin + link; // for thumbnails, always served by this site
+  const previewLink = link => localLink(link) + '&preview=1'; // small text files the page reads itself, so they must be same-origin
 
   function loadScript(src) {
     loadScript.cache = loadScript.cache || {};
@@ -161,6 +162,17 @@
       }
     }
     throw lastErr;
+  }
+
+  // Folder passwords, kept for this tab. A password also covers everything inside its folder,
+  // so use the one saved for the nearest parent.
+  const pwKey = path => 'gdi-pw:' + path;
+  function savedPassword(path) {
+    for (let p = path.replace(/[^/]*$/, ''); p; p = p.replace(/[^/]*\/$/, '')) {
+      const pw = sessionStorage.getItem(pwKey(p));
+      if (pw !== null) return pw;
+    }
+    return '';
   }
 
   // Short-lived cache of folder pages so back/forward is instant.
@@ -562,7 +574,7 @@ ${head}
       try {
         const res = await opts.fetchPage(state.next, state.index);
         if (mySeq !== seq) return;
-        if (res?.error?.code === 401) { opts.onPassword?.(); return; }
+        if (res?.error?.code === 401) { state.done = true; opts.onPassword?.(res.error.lock); return; }
         const files = res?.data?.files || [];
         state.items.push(...files);
         state.next = res.nextPageToken || null;
@@ -659,7 +671,7 @@ ${head}
         const key = 'gdi-md:' + f.name + f.modifiedTime + f.size;
         let text = sessionStorage.getItem(key);
         if (text === null) {
-          const r = await fetch(localLink(f.link));
+          const r = await fetch(previewLink(f.link));
           if (!r.ok) return;
           text = await r.text();
           try { sessionStorage.setItem(key, text); } catch (_) { /* quota */ }
@@ -674,8 +686,10 @@ ${head}
     if (r.fallback) {
       setTitle('Shared folder');
       content().innerHTML = listingShell(crumbs([{ label: 'Home', href: '/', icon: 'home' }, { label: 'Shared folder' }]));
+      const key = pwKey(r.id);
       runListing({
-        fetchPage: (token, index) => post('/0:fallback', { id: r.id, type: 'folder', page_token: token, page_index: index }),
+        fetchPage: (token, index) => post('/0:fallback', { id: r.id, type: 'folder', page_token: token, page_index: index, password: sessionStorage.getItem(key) || '' }),
+        onPassword: () => askPassword($('#items'), key),
         hrefFor: f => `/fallback?id=${encodeURIComponent(f.id)}${f.mimeType === FOLDER ? '' : '&a=view'}`,
         cacheKey: 'fb:' + r.id,
         cached: fresh('fb:' + r.id),
@@ -687,14 +701,13 @@ ${head}
     setTitle(segs.length ? safeDecode(segs[segs.length - 1]) : DRIVES[r.drive]);
     content().innerHTML = listingShell(pathCrumbs(r.drive, r.path, false));
     const base = location.pathname;
-    const pwKey = 'gdi-pw:' + base;
     runListing({
-      fetchPage: (token, index) => post(base, { page_token: token, page_index: index, password: sessionStorage.getItem(pwKey) || '' }),
+      fetchPage: (token, index) => post(base, { page_token: token, page_index: index, password: savedPassword(base) }),
       hrefFor: f => base + encodeURIComponent(f.name) + (f.mimeType === FOLDER ? '/' : '?a=view'),
       cacheKey: 'p:' + base,
       cached: fresh('p:' + base),
       onDone: showFolderMarkdown,
-      onPassword: () => askPassword(pwKey),
+      onPassword: lock => askPassword($('#items'), pwKey(`/${r.drive}:${lock || r.path}`)),
     });
   }
 
@@ -704,8 +717,10 @@ ${head}
     return { items: c.items.slice(), next: c.next, index: c.index, done: c.done };
   }
 
-  function askPassword(key) {
-    $('#items').innerHTML = `<form class="password-form" id="pw-form">${icon('lock')}<h3>This folder is password protected</h3>
+  function askPassword(box, key) {
+    const wrong = sessionStorage.getItem(key) !== null;
+    sessionStorage.removeItem(key);
+    box.innerHTML = `<form class="password-form" id="pw-form">${icon('lock')}<h3>${wrong ? 'Wrong password, try again' : 'This folder is password protected'}</h3>
       <input type="password" class="input" id="pw" placeholder="Password" autofocus required>
       <button class="btn btn-primary">Unlock</button></form>`;
     $('#pw-form').addEventListener('submit', e => {
@@ -731,7 +746,6 @@ ${head}
   async function openSearchResult(f) {
     const isFolder = f.mimeType === FOLDER;
     const fallbackUrl = `/fallback?id=${encodeURIComponent(f.id)}${isFolder ? '' : '&a=view'}`;
-    if (f.rootIdx === -2) return navigate(fallbackUrl);
     setProgress(true);
     try {
       const r = await fetch(`/${f.rootIdx >= 0 ? f.rootIdx : route.drive}:id2path`, {
@@ -754,12 +768,13 @@ ${head}
     setProgress(true);
     let file;
     try {
-      file = r.fallback ? await post('/0:fallback', { id: r.id }) : await post(location.pathname, {});
+      file = r.fallback ? await post('/0:fallback', { id: r.id, password: sessionStorage.getItem(pwKey(r.id)) || '' }) : await post(location.pathname, { password: savedPassword(location.pathname) });
     } catch (err) {
       if (mySeq === seq) $('.viewer').outerHTML = `<section class="card">${errorState(err)}</section>`;
       return;
     } finally { setProgress(false); }
     if (mySeq !== seq) return;
+    if (file.error?.code === 401) return askPassword($('.viewer'), pwKey(r.fallback ? r.id : `/${r.drive}:${file.error.lock}`));
     if (file.mimeType === FOLDER) return navigate(location.pathname + '/', true);
     setTitle(file.name);
     renderViewer(file, mySeq);
@@ -820,7 +835,7 @@ ${head}
       const items = [];
       let token = null, index = 0;
       for (let i = 0; i < 10; i++) {
-        const res = await post(parent, { page_token: token, page_index: index, password: sessionStorage.getItem('gdi-pw:' + parent) || '' });
+        const res = await post(parent, { page_token: token, page_index: index, password: savedPassword(parent) });
         items.push(...(res?.data?.files || []));
         token = res.nextPageToken; index = (res.curPageIndex || 0) + 1;
         if (!token) break;
@@ -854,16 +869,24 @@ ${head}
       const lang = parts.find(x => langLabel(x)) || '';
       const label = named ? parts.map(x => langLabel(x) || x).join(' ') : rest;
       const type = extOf(s).toLowerCase() === 'ssa' ? 'ass' : extOf(s).toLowerCase();
-      return { name: label || 'Default', lang: lang.toLowerCase(), type, url: absLink(s.link) };
+      return { name: label || 'Default', lang: lang.toLowerCase(), type, url: previewLink(s.link) };
     }).sort((x, y) => (y.lang.startsWith(userLang) - x.lang.startsWith(userLang)) || x.name.localeCompare(y.name));
   }
-  // WebVTT blob for players that only read VTT (Plyr, Video.js, native, DPlayer). ASS is skipped.
+  // ASS/SSA to WebVTT: keeps the text and timing, drops the styling.
+  function assToVtt(text) {
+    const time = t => { const [h, m, s] = t.trim().split(':'); return h.padStart(2, '0') + ':' + m + ':' + s.padEnd(6, '0'); };
+    return 'WEBVTT\n\n' + text.split('\n').filter(l => /^Dialogue:/.test(l)).map(l => {
+      const f = l.slice(9).split(',');
+      return { start: time(f[1]), end: time(f[2]), text: f.slice(9).join(',').replace(/\{[^}]*\}/g, '').replace(/\\N/gi, '\n').replace(/\\h/g, ' ').trim() };
+    }).filter(c => c.text).sort((a, b) => (a.start < b.start ? -1 : 1)).map(c => `${c.start} --> ${c.end}\n${c.text}\n`).join('\n');
+  }
+  // WebVTT blob for players that only read VTT (Movi, Plyr, Video.js, native, DPlayer).
   const vttCache = new Map();
   async function toVtt(sub) {
-    if (sub.type === 'ass') return null;
     if (!vttCache.has(sub.url)) {
       vttCache.set(sub.url, fetch(sub.url).then(r => (r.ok ? r.text() : Promise.reject(new Error(r.status)))).then(t => {
         t = t.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+        if (sub.type === 'ass') t = assToVtt(t);
         if (sub.type === 'srt') t = 'WEBVTT\n\n' + t.replace(/(\d\d:\d\d:\d\d),(\d{3})/g, '$1.$2');
         return URL.createObjectURL(new Blob([t], { type: 'text/vtt' }));
       }).catch(() => null));
@@ -891,17 +914,22 @@ ${head}
   }
   function rememberPosition(video, key) {
     if (PLAYER.remember_position === false) return;
+    const own = video.localName === 'movi-player'; // drops an early seek, but starts at "startat" by itself
+    if (own && savedPos(key)) video.setAttribute('startat', savedPos(key));
     let last = 0;
     const resume = () => { const t = savedPos(key); if (t && t < video.duration - 10) video.currentTime = t; };
-    if (video.readyState >= 1) resume(); else video.addEventListener('loadedmetadata', resume, { once: true });
-    video.addEventListener('timeupdate', () => { if (Date.now() - last > 4000) { last = Date.now(); savePos(key, video.currentTime, video.duration); } });
+    if (own) { /* set above */ } else if (video.readyState >= 1) resume(); else video.addEventListener('loadedmetadata', resume, { once: true });
+    video.addEventListener('timeupdate', () => { if (!video.paused && Date.now() - last > 4000) { last = Date.now(); savePos(key, video.currentTime, video.duration); } });
     video.addEventListener('ended', () => savePos(key, 0, 0));
   }
 
   async function previewVideo(box, file, url, mySeq) {
     const poster = UI.poster || '';
-    const p = PLAYER.player || 'artplayer';
     const isHls = /\.m3u8$/i.test(file.name);
+    // ArtPlayer steps in where Movi can't play: playlists (Movi recognises them by their URL, which
+    // signed links hide) and browsers without WebCodecs.
+    let p = PLAYER.player || 'movi';
+    if (p === 'movi' && (isHls || !window.VideoDecoder)) p = 'artplayer';
     const type = file.mimeType && file.mimeType.startsWith('video/') && !/matroska|x-msvideo|x-ms-wmv/.test(file.mimeType) ? file.mimeType : 'video/mp4';
     const posKey = location.pathname;
     const loadHls = () => loadScript('https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js');
@@ -911,7 +939,7 @@ ${head}
     const subs = await withTimeout(findSubtitles(file), 4000, []);
     if (mySeq !== seq) return;
     const subsBar = list => list.length ? '<div class="subs-bar">' + icon('file', 'sm') + '<span class="muted">Subtitles:</span>' + list.map(s => '<span class="chip">' + esc(s.name) + '</span>').join('') + '</div>' : '';
-    const trackTags = list => list.map((s, i) => '<track kind="subtitles" label="' + esc(s.name) + '" srclang="' + esc(s.lang || 'und') + '" src="' + esc(s.vtt) + '"' + (i === 0 ? ' default' : '') + '>').join('');
+    const trackTags = (list, on = 0) => list.map((s, i) => '<track kind="subtitles" label="' + esc(s.name) + '" srclang="' + esc(s.lang || 'und') + '" src="' + esc(s.vtt) + '"' + (i === on ? ' default' : '') + '>').join('');
     const videoTag = (id, tracks) => '<video id="' + id + '" class="video" playsinline controls preload="metadata"' + (poster ? ' poster="' + esc(poster) + '"' : '') + '><source src="' + esc(url) + '" type="' + (isHls ? 'application/x-mpegURL' : esc(type)) + '">' + trackTags(tracks) + '</video>';
 
     if (p === 'artplayer') {
@@ -977,7 +1005,27 @@ ${head}
 
     const tracks = subs.length && p !== 'jwplayer' ? await withTimeout(vttTracks(subs), 5000, []) : [];
     if (mySeq !== seq) return;
-    if (p === 'videojs') {
+    if (p === 'movi') {
+      // Reads the file itself (FFmpeg in WebAssembly), so its menus list the audio and subtitle
+      // tracks inside MKV/MP4 files, which browsers hide from ordinary players.
+      const cdn = 'https://cdn.jsdelivr.net/npm/movi-player@' + (PLAYER.movi_version || '0.4.1') + '/dist/';
+      try { await loadScript(cdn + 'element.slim.global.js'); } catch (_) { box.innerHTML = videoTag('video', tracks) + subsBar(subs) + hint; return; }
+      if (mySeq !== seq) return;
+      const el = document.createElement('movi-player');
+      const attrs = {
+        class: 'art-box', controls: '', playsinline: '', preload: 'metadata', poster, title: file.name, wasmurl: cdn + 'movi.wasm', fallback: 'native',
+        theme: 'dark', themecolor: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(), subtitlepicker: '',
+        persist: 'volume muted speed audiolang subtitlelang', persistkey: 'gdi',
+      };
+      for (const [k, val] of Object.entries(attrs)) if (val || k === 'controls' || k === 'playsinline' || k === 'subtitlepicker') el.setAttribute(k, val);
+      // Start with a subtitle file only when it is in the visitor's language or names none; the menu has the rest.
+      const mine = (navigator.language || 'en').slice(0, 2).toLowerCase();
+      el.innerHTML = trackTags(tracks, tracks.findIndex(s => !s.lang || s.lang.startsWith(mine)));
+      rememberPosition(el, posKey);
+      el.setAttribute('src', url);
+      box.replaceChildren(el);
+      onLeave(() => { el.pause(); el.remove(); });
+    } else if (p === 'videojs') {
       box.innerHTML = '<video id="vjs" class="video-js vjs-big-play-centered" controls preload="metadata"' + (poster ? ' poster="' + esc(poster) + '"' : '') + '><source src="' + esc(url) + '" type="' + (isHls ? 'application/x-mpegURL' : esc(type)) + '">' + trackTags(tracks) + '</video>' + subsBar(subs) + hint;
       loadCss('https://vjs.zencdn.net/' + PLAYER.videojs_version + '/video-js.css');
       loadScript('https://vjs.zencdn.net/' + PLAYER.videojs_version + '/video.min.js').then(() => {
@@ -1084,7 +1132,7 @@ ${head}
     if (size > 2 * 1024 * 1024) { box.innerHTML = emptyState('code', 'File too large to preview', 'Files over 2 MB must be downloaded.'); return; }
     box.innerHTML = '<div class="spinner"></div>';
     try {
-      const r = await fetch(localLink(file.link));
+      const r = await fetch(previewLink(file.link));
       if (!r.ok) throw new Error('Could not load the file (' + r.status + ')');
       const text = await r.text();
       if (mySeq !== seq) return;

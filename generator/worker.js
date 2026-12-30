@@ -13,11 +13,11 @@ const WORKER_JS_URL = (typeof TEMPLATE_URL !== 'undefined' && TEMPLATE_URL) || '
 //   s: form section   type: bool | number | text | select | color | regions | asns | urls
 const OPTIONS = [
   // Security & access
-  { k: 'search_all_drives', t: 'auth', s: 'access', type: 'bool', d: true, label: 'Search all drives', help: 'Search every drive the account can see, not only the current one.' },
-  { k: 'direct_link_protection', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Direct link protection', help: 'Only allow downloads that are opened from this site\'s pages.' },
+  { k: 'search_all_drives', t: 'auth', s: 'access', type: 'bool', d: true, label: 'Search all drives', help: 'Search every drive listed on this site, not only the current one.' },
+  { k: 'direct_link_protection', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Direct link protection', help: 'Only allow pages and downloads opened from this site. Stops hotlinking; copied links and external players ask to continue first.' },
   { k: 'disable_anonymous_download', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Require sign-in for downloads', help: 'Download links also need a login session (when login is on).' },
   { k: 'enable_ip_lock', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Lock download links to IP', help: 'A link only works from the IP address that opened the page.' },
-  { k: 'enable_password_file_verify', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Folder passwords (.password files)', help: 'Folders that contain a .password file ask for that password.' },
+  { k: 'enable_password_file_verify', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Folder passwords (.password files)', help: 'Folders that contain a .password file, and everything inside them, ask for that password. Their files are left out of search.' },
   { k: 'enable_cors_file_down', t: 'auth', s: 'access', type: 'bool', d: false, label: 'Allow cross-site downloads (CORS)', help: 'Lets other websites fetch your files directly.' },
   { k: 'file_link_expiry', t: 'auth', s: 'access', type: 'number', d: 7, min: 1, max: 365, label: 'Download link lifetime (days)' },
   { k: 'cors_domain', t: 'auth', s: 'access', type: 'text', d: '*', label: 'API CORS origin', placeholder: '*', help: '* allows any site, or enter your own origin.' },
@@ -60,10 +60,11 @@ const OPTIONS = [
   { k: 'show_quota', t: 'ui', s: 'ui', type: 'bool', d: false, label: 'Show storage quota bar' },
   { k: 'debug_mode', t: 'ui', s: 'ui', type: 'bool', d: false, label: 'Debug panel', help: 'Shows a request log at the bottom of the page.' },
   // Media
-  { k: 'player', t: 'player', s: 'player', type: 'select', d: 'artplayer', label: 'Video player', help: 'ArtPlayer has the most controls: subtitle switcher, speed, aspect ratio, PiP, screenshot and hotkeys.', options: [['artplayer', 'ArtPlayer (recommended)'], ['plyr', 'Plyr'], ['videojs', 'Video.js'], ['dplayer', 'DPlayer'], ['jwplayer', 'JW Player'], ['native', 'Browser built-in']] },
+  { k: 'player', t: 'player', s: 'player', type: 'select', d: 'movi', label: 'Video player', help: 'Movi switches the audio languages and subtitles stored inside MKV and MP4 files, and loads about 3 MB the first time. ArtPlayer is lighter and has many controls. It is also used for .m3u8 playlists and older browsers.', options: [['movi', 'Movi (recommended)'], ['artplayer', 'ArtPlayer'], ['plyr', 'Plyr'], ['videojs', 'Video.js'], ['dplayer', 'DPlayer'], ['jwplayer', 'JW Player'], ['native', 'Browser built-in']] },
   { k: 'subtitles', t: 'player', s: 'player', type: 'bool', d: true, label: 'Load subtitles from the folder', help: '.srt/.vtt/.ass files named like the video, e.g. Movie.en.srt and Movie.French.srt, become selectable tracks.' },
   { k: 'remember_position', t: 'player', s: 'player', type: 'bool', d: true, label: 'Resume where the visitor stopped', help: 'Saved in the visitor\'s browser.' },
   { k: 'artplayer_version', t: 'player', s: 'player', type: 'text', d: '5.4.0', label: 'ArtPlayer version' },
+  { k: 'movi_version', t: 'player', s: 'player', type: 'text', d: '0.4.1', label: 'Movi version' },
   { k: 'plyr_io_version', t: 'player', s: 'player', type: 'text', d: '3.7.8', label: 'Plyr version' },
   { k: 'videojs_version', t: 'player', s: 'player', type: 'text', d: '8.12.0', label: 'Video.js version' },
   { k: 'jwplayer_version', t: 'player', s: 'player', type: 'text', d: '8.16.2', label: 'JW Player version' },
@@ -240,23 +241,31 @@ async function generateWorker(body) {
       ? body.users.filter(u => u.username)
       : [{ username: 'admin', password: 'change-this' }];
 
-    // Auto-detect and embed type for each root using the user's credentials
-    try {
-      const accessToken = await getAccessTokenForDetection(
-        isSA ? 'service_account' : 'oauth',
-        body.client_id, body.client_secret, refresh_token, sa_parsed
-      );
-      if (accessToken) {
-        roots = await Promise.all(roots.map(async (root) => {
-          try {
-            const detected = await detectRootEntry(root.id, accessToken);
-            return { ...root, id: detected.id, type: detected.type };
-          } catch (_) {
-            return root;
-          }
-        }));
+    // Auto-detect and embed the type of each root, using the credentials that drive will run with:
+    // its own when it has them (OAuth first, like the worker), otherwise the global ones.
+    const globalToken = getAccessTokenForDetection(
+      isSA ? 'service_account' : 'oauth', client_id, client_secret, refresh_token, sa_parsed
+    ).catch(() => null);
+    const tokenForRoot = root => {
+      if (root.client_id && root.client_secret && root.refresh_token) {
+        return getAccessTokenForDetection('oauth', root.client_id, root.client_secret, root.refresh_token);
       }
-    } catch (_) {}
+      if (root.service_account_json) {
+        const sa = root.service_account_json;
+        return getAccessTokenForDetection('service_account', '', '', '', typeof sa === 'string' ? JSON.parse(sa) : sa);
+      }
+      return globalToken;
+    };
+    roots = await Promise.all(roots.map(async (root) => {
+      try {
+        const accessToken = await tokenForRoot(root);
+        if (!accessToken) return root;
+        const detected = await detectRootEntry(root.id, accessToken);
+        return { ...root, id: detected.id, type: detected.type };
+      } catch (_) {
+        return root;
+      }
+    }));
 
     // Normalize per-drive credentials: strip empty strings so they don't override global creds
     roots = roots.map(r => {
@@ -319,30 +328,31 @@ async function generateWorker(body) {
       .replace('"__CURRENT_YEAR__"', 'new Date().getFullYear()')
       .replace('"__DOMAIN_FOR_DL__"', 'domain_for_dl');
 
+    // Replacements are functions so that "$" in passwords and secrets is kept as typed.
     // Replace entire authConfig block
-    code = code.replace(/const authConfig = \{[\s\S]*?\n\};/, `const authConfig = ${configStr};`);
+    code = code.replace(/const authConfig = \{[\s\S]*?\n\};/, () => `const authConfig = ${configStr};`);
 
     // Replace entire uiConfig and player_config blocks
-    code = code.replace(/const uiConfig = \{[\s\S]*?\n\};/, `const uiConfig = ${uiConfigStr};`);
-    code = code.replace(/const player_config = \{[\s\S]*?\n\};/, `const player_config = ${JSON.stringify(playerConfig, null, 2)};`);
+    code = code.replace(/const uiConfig = \{[\s\S]*?\n\};/, () => `const uiConfig = ${uiConfigStr};`);
+    code = code.replace(/const player_config = \{[\s\S]*?\n\};/, () => `const player_config = ${JSON.stringify(playerConfig, null, 2)};`);
 
     // Top-level constants
-    code = code.replace(/const blocked_region = \[[^\]]*\];/, `const blocked_region = ${JSON.stringify(opts.blocked_region)};`);
-    code = code.replace(/const blocked_asn = \[[^\]]*\];/, `const blocked_asn = ${JSON.stringify(opts.blocked_asn)};`);
-    if (opts.domains_for_dl.length) code = code.replace(/const domains_for_dl = \[[^\]]*\];/, `const domains_for_dl = ${JSON.stringify(opts.domains_for_dl)};`);
+    code = code.replace(/const blocked_region = \[[^\]]*\];/, () => `const blocked_region = ${JSON.stringify(opts.blocked_region)};`);
+    code = code.replace(/const blocked_asn = \[[^\]]*\];/, () => `const blocked_asn = ${JSON.stringify(opts.blocked_asn)};`);
+    if (opts.domains_for_dl.length) code = code.replace(/const domains_for_dl = \[[^\]]*\];/, () => `const domains_for_dl = ${JSON.stringify(opts.domains_for_dl)};`);
 
     // Inject service account JSON into serviceaccounts array
     if (isSA && sa_parsed) {
       code = code.replace(
         /const serviceaccounts = \[\];/,
-        `const serviceaccounts = [${JSON.stringify(sa_parsed, null, 2)}];`
+        () => `const serviceaccounts = [${JSON.stringify(sa_parsed, null, 2)}];`
       );
     }
 
     // Replace encryption keys (hex only)
     const hex = k => /^[0-9a-f]{32,128}$/i.test(k || '') ? k : '';
-    if (hex(body.crypto_key)) code = code.replace(/const crypto_base_key = [^;]*;/, `const crypto_base_key = "${hex(body.crypto_key)}";`);
-    if (hex(body.hmac_key)) code = code.replace(/const hmac_base_key = [^;]*;/, `const hmac_base_key = "${hex(body.hmac_key)}";`);
+    if (hex(body.crypto_key)) code = code.replace(/const crypto_base_key = [^;]*;/, () => `const crypto_base_key = "${hex(body.crypto_key)}";`);
+    if (hex(body.hmac_key)) code = code.replace(/const hmac_base_key = [^;]*;/, () => `const hmac_base_key = "${hex(body.hmac_key)}";`);
 
     // Ensure production mode
     code = code.replace(/const environment = '.*?';/, "const environment = 'production';");
@@ -1045,7 +1055,7 @@ function addDrive(id = 'root', name = 'My Drive', protect = false, perCreds = {}
     + '<div class="drive-grid">'
     + '<div class="field"><label>Drive name</label><input class="input drive-name" value="' + esc(name) + '" placeholder="My Drive"></div>'
     + '<div class="field"><label>Drive ID</label><input class="input mono drive-id" value="' + esc(id) + '" placeholder="root or a Shared Drive / folder ID" spellcheck="false"></div>'
-    + '<label class="inline-switch" title="Only allow downloads opened from this site"><input class="switch drive-protect" type="checkbox"' + (protect ? ' checked' : '') + '>Protect links</label>'
+    + '<label class="inline-switch" title="Only allow this drive\\'s downloads when opened from this site"><input class="switch drive-protect" type="checkbox"' + (protect ? ' checked' : '') + '>Protect links</label>'
     + '</div>'
     + '<div style="margin-top:10px;"><button type="button" class="link-btn" onclick="toggleSec(\\'dr-creds-' + n + '\\', this)"><span class="caret closed">' + ICON.down + '</span>Separate credentials for this drive</button>'
     + '<div id="dr-creds-' + n + '" style="display:none;margin-top:10px;">'

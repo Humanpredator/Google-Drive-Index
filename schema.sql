@@ -1,11 +1,8 @@
 -- GDI Users Schema
--- Use for login_database = "D1" (Cloudflare D1) or login_database = "Hyperdrive" (PostgreSQL)
+-- Use for login_database = "D1" (Cloudflare D1)
 --
--- D1 deployment:
---   npx wrangler d1 execute gdi-users --file=./schema.sql
---
--- PostgreSQL (Hyperdrive) deployment:
---   psql $CONNECTION_STRING -f schema.sql
+--   npx wrangler d1 execute gdi-users --remote --file=./schema.sql
+--   (--local instead of --remote sets up the database used by `npm run dev`)
 
 CREATE TABLE IF NOT EXISTS users (
   username    TEXT        PRIMARY KEY,

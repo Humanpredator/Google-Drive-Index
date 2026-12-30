@@ -9,7 +9,8 @@ A fast, serverless Google Drive directory listing that runs on **Cloudflare Work
 - My Drive, folders and Shared Drives, with several drives on one site
 - List and grid views, image thumbnails, sorting, instant filtering, infinite scroll
 - Search one drive or all drives
-- Video with **ArtPlayer** (default): subtitle switcher, subtitle size and offset, playback speed, aspect ratio, flip, picture-in-picture, screenshot, web fullscreen, hotkeys, and mobile gestures and lock. Plyr, Video.js, DPlayer, JW Player and the browser's own player are also available.
+- Video with **Movi** (default): switches between the audio languages and subtitles stored inside MKV and MP4 files, remembers each visitor's language, and plays many MKV files other players can't. It downloads about 3 MB the first time. `.m3u8` playlists and browsers too old for Movi use ArtPlayer.
+- Or **ArtPlayer**: subtitle switcher, subtitle size and offset, playback speed, aspect ratio, flip, picture-in-picture, screenshot, web fullscreen, hotkeys, and mobile gestures and lock. Plyr, Video.js, DPlayer, JW Player and the browser's own player are also available.
 - **Multiple subtitles:** `.srt`, `.vtt` and `.ass` files named like the video (`Movie.en.srt`, `Movie.French.srt`) are found automatically and listed by language. Visitors can also load a subtitle file from their own device.
 - Videos resume where the visitor stopped
 - Previews: audio with a folder playlist, image gallery with ←/→, PDF, text and code, and Markdown
@@ -18,7 +19,7 @@ A fast, serverless Google Drive directory listing that runs on **Cloudflare Work
 - Light, dark and automatic themes with a configurable accent colour; works on mobile
 - Signed, expiring download links that support seeking (HTTP Range), optionally locked to the visitor's IP
 - Optional login with local users, KV or D1, and optional "Sign in with Google"
-- Region and ASN blocking, direct-link protection, per-folder `.password` files
+- Region and ASN blocking, direct-link protection, per-folder `.password` files (see [Access rules](#access-rules))
 
 ## Deploy: copy and paste
 
@@ -86,8 +87,20 @@ Everything is in the config block at the top of `src/worker.js` (or `dist/worker
 - `authConfig.file_link_expiry`, `enable_ip_lock`, `disable_anonymous_download`: download links.
 - `crypto_base_key` / `hmac_base_key`: 64 hex characters each (`npm run keys`). If left empty they are derived from your credentials.
 - `uiConfig.theme` (`auto`/`dark`/`light`), `accent_color`, `default_view` (`list`/`grid`), `display_size`, `display_time`, `render_readme_md`, `show_quota`, `debug_mode` and the other UI switches.
-- `player_config.player`: `artplayer` (default), `plyr`, `videojs`, `dplayer`, `jwplayer` or `native`. `subtitles` turns folder subtitle detection on or off, and `remember_position` turns resume on or off.
-- `domains_for_dl` with `uiConfig.second_domain_for_dl`: serve downloads from other Worker domains. Deploy the same code on each one.
+- `player_config.player`: `movi` (default), `artplayer`, `plyr`, `videojs`, `dplayer`, `jwplayer` or `native`. `subtitles` turns folder subtitle detection on or off, and `remember_position` turns resume on or off.
+- `domains_for_dl` with `uiConfig.second_domain_for_dl`: serve downloads from other Worker domains. Deploy the same code on each one. The main site still serves thumbnails and small previews (text, README.md and subtitles, up to 2 MB).
+
+### Users in D1 or KV
+
+- **D1:** create a database, run [`schema.sql`](schema.sql) on it, add your users to the `users` table, and bind it to the Worker as `DB`. Then set `login_database` to `"D1"`. With Wrangler, the commands are in [`wrangler.toml`](wrangler.toml); in the dashboard, use the database's Console and the Worker's **Bindings** settings.
+- **KV:** create a namespace, add one key per user (username → password), and bind it as `ENV`. Then set `login_database` to `"KV"`.
+
+## Access rules
+
+- **Only the drives in `roots` are shared.** Search results, `/findpath` and `/?driveid=` skip anything outside them, even if the account can see it. `search_all_drives` means every drive in `roots`.
+- **`.password` files** (with `enable_password_file_verify`) protect a folder and everything inside it. If a subfolder has its own `.password`, that one applies there. Protected files are left out of search, and the `.password` file itself is never served. Changing a password takes effect right away; adding or removing a `.password` file takes up to a minute. Download links that were already issued work until they expire.
+- **`direct_link_protection`** (whole site) and **`protect_file_link`** (one drive) only accept downloads opened from this site. They stop hotlinking and embedding; they do not replace login, because visitors can click Continue.
+- **KV users:** usernames ending in `_session` or `_ip` are reserved and can't sign in.
 
 ## URLs
 
@@ -104,6 +117,7 @@ Everything is in the config block at the top of `src/worker.js` (or `dist/worker
 
 - Download links and login sessions from v2 stop working; users sign in again and links are regenerated automatically.
 - The UI no longer loads from jsDelivr. Old Bootstrap-specific `uiConfig` keys are ignored, and old Bootswatch theme names map to dark or light.
+- The worker now uses the ES modules format, which D1 requires.
 - The `/copy` endpoint and the Hyperdrive/MongoDB placeholders were removed.
 
 ## License

@@ -8,9 +8,10 @@
 // Values written as env('NAME', fallback) can also come from Worker variables/secrets
 // (Settings → Variables) or, for local development, from the .dev.vars file.
 
-/* eslint-disable no-undef */
+import { env as bindings } from 'cloudflare:workers';
+
 const env = (name, fallback) => {
-  const v = globalThis[name];
+  const v = bindings[name];
   return v !== undefined && v !== null && v !== '' ? v : fallback;
 };
 const envBool = (name, fallback) => {
@@ -45,18 +46,18 @@ const authConfig = {
   "files_list_page_size": 100,
   "search_result_list_page_size": 100,
   "enable_cors_file_down": false, // add Access-Control-Allow-Origin: * to downloads
-  "enable_password_file_verify": false, // protect folders that contain a ".password" file
-  "direct_link_protection": false, // only allow downloads that come from this site's pages
+  "enable_password_file_verify": false, // folders with a ".password" file (and everything inside them) ask for that password
+  "direct_link_protection": false, // only allow pages and downloads opened from this site (stops hotlinking)
   "disable_anonymous_download": false, // require a login session for download links too
   "file_link_expiry": 7, // days before a generated download link stops working
-  "search_all_drives": true, // search every drive the account can see, not only the current one
+  "search_all_drives": true, // search every drive listed in "roots", not only the current one
   "enable_login": envBool('ENABLE_LOGIN', false), // require users to sign in
   "enable_signup": false, // reserved
   "enable_social_login": false, // allow "Sign in with Google" for listed users
   "google_client_id_for_login": "", // OAuth client used for "Sign in with Google"
   "google_client_secret_for_login": "",
   "redirect_domain": "", // this site's origin for the Google sign-in redirect, e.g. https://index.example.com
-  "login_database": "Local", // "Local" (users_list below) | "KV" | "D1"
+  "login_database": "Local", // "Local" (users_list below) | "KV" (usernames can't end in _session or _ip) | "D1"
   "login_days": 7, // days a sign-in lasts
   "enable_ip_lock": false, // download links only work from the IP that requested them
   "single_session": false, // one active session per user (needs the ENV KV binding)
@@ -73,14 +74,15 @@ const authConfig = {
       "id": "root",
       "type": "root", // "root" (My Drive) | "folder" | "shared_drive"
       "name": "My Drive",
-      "protect_file_link": false
+      "protect_file_link": false // only allow this drive's downloads when opened from this site
     }
   ]
 };
 
 // Encryption keys (64 hex characters each). Generate with `npm run keys`.
 // If left empty they are derived from your Drive credentials, which is safe but means
-// links change whenever the credentials change.
+// links change whenever the credentials change. Without any credentials to derive from, the
+// worker refuses to start rather than use a guessable key.
 const crypto_base_key = env('CRYPTO_BASE_KEY', '');
 const hmac_base_key = env('HMAC_BASE_KEY', '');
 
@@ -121,10 +123,11 @@ const uiConfig = {
 };
 
 const player_config = {
-  "player": "artplayer", // "artplayer" | "plyr" | "videojs" | "dplayer" | "jwplayer" | "native"
+  "player": "movi", // "movi" (switches audio and subtitle tracks inside the video) | "artplayer" | "plyr" | "videojs" | "dplayer" | "jwplayer" | "native"
   "subtitles": true, // load .srt/.vtt/.ass files named like the video (Movie.en.srt, Movie.French.srt) from the same folder
   "remember_position": true, // resume videos where the visitor stopped (stored in their browser)
   "artplayer_version": "5.4.0",
+  "movi_version": "0.4.1",
   "videojs_version": "8.12.0",
   "plyr_io_version": "3.7.8",
   "jwplayer_version": "8.16.2"
@@ -140,10 +143,18 @@ const dev_mode = env('GDI_ENV', environment) !== 'production';
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
+const BATCH_API = 'https://www.googleapis.com/batch/drive/v3';
+const LOCK_TTL = 60 * 1000; // how long a folder's .password check is remembered
+const NODE_TTL = 5 * 60 * 1000; // how long a folder's place in the tree is remembered
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const LIST_FIELDS = 'nextPageToken, files(id, name, mimeType, size, modifiedTime, driveId, fileExtension, hasThumbnail)';
+const SEARCH_FIELDS = LIST_FIELDS.replace('driveId', 'driveId, parents');
+const NODE_FIELDS = 'id, name, mimeType, driveId, parents';
 const ITEM_FIELDS = 'id, name, mimeType, size, modifiedTime, createdTime, driveId, fileExtension, parents, hasThumbnail';
 const HIDDEN_MIME = ['application/vnd.google-apps.shortcut', 'application/vnd.google-apps.form', 'application/vnd.google-apps.site'];
+const PASSWORD_FILE = '.password';
+const isPasswordFile = f => String(f?.name).trim().toLowerCase() === PASSWORD_FILE;
+const PREVIEW_MAX = 2 * 1024 * 1024; // largest text file the UI previews; keep in step with previewText() in app.js
 const HIDDEN_Q = HIDDEN_MIME.map(m => `mimeType != '${m}'`).join(' and ') + ` and name != '.password'`;
 
 const GDOC_EXPORT_FORMATS = {
@@ -168,6 +179,13 @@ const GDOC_EXPORT_FORMATS = {
 // ---------------------------------------------------------------------------
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+// KV / D1 bindings, with a clear error in the logs when one is needed but not set up.
+function binding(name, type) {
+  if (!bindings[name]) throw new Error(`This config needs a ${type} binding named "${name}". Add it in the Worker's settings or wrangler.toml.`);
+  return bindings[name];
+}
+const usersKV = () => binding('ENV', 'KV');
+const usersDB = () => binding('DB', 'D1');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const qEsc = s => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -228,7 +246,13 @@ function keys() {
       if (/^[0-9a-f]{64}$/i.test(hex)) return hexToBytes(hex);
       if (hex) return new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(hex)));
       // Derive a stable key from the Drive credentials when none is configured.
-      const seed = [label, authConfig.client_secret, authConfig.refresh_token, JSON.stringify(authConfig.service_account_json || '')].join('|');
+      // Uses every configured credential, so all isolates agree even when each picked a different service account.
+      const accounts = serviceaccounts.length ? serviceaccounts : authConfig.service_account_json || '';
+      const perDrive = authConfig.roots.flatMap(r => [r.client_secret, r.refresh_token, r.service_account_json && JSON.stringify(r.service_account_json)]).filter(Boolean);
+      if (!authConfig.client_secret && !authConfig.refresh_token && !accounts && !perDrive.length) {
+        throw new Error('Encryption keys are missing. Set crypto_base_key and hmac_base_key (npm run keys).');
+      }
+      const seed = [label, authConfig.client_secret, authConfig.refresh_token, JSON.stringify(accounts), ...perDrive].join('|');
       return new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(seed)));
     };
     const aesRaw = await material(crypto_base_key, 'gdi-aes');
@@ -278,10 +302,11 @@ async function safeEqual(a, b) {
   return x === y;
 }
 
-// Signed download link. The token carries file id, drive, expiry and (optionally) the client IP.
-async function generateLink(file_id, drive_order, user_ip) {
-  const payload = { i: file_id, d: drive_order, e: Date.now() + 86400000 * authConfig.file_link_expiry };
-  if (authConfig.enable_ip_lock && user_ip) payload.p = user_ip;
+// Signed download link. The token carries file id, drive, expiry, the site it was issued on and
+// (optionally) the client IP. `visitor` is { ip, host }.
+async function generateLink(file_id, drive_order, visitor) {
+  const payload = { i: file_id, d: drive_order, e: Date.now() + 86400000 * authConfig.file_link_expiry, h: visitor.host };
+  if (authConfig.enable_ip_lock && visitor.ip) payload.p = visitor.ip;
   return '/download.aspx?t=' + (await seal(JSON.stringify(payload)));
 }
 
@@ -292,8 +317,8 @@ async function createSession(username, user_ip) {
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(12)));
   const exp = Date.now() + 86400000 * authConfig.login_days;
   const token = await seal(JSON.stringify({ u: username, e: exp, n: nonce }));
-  if (authConfig.single_session) await ENV.put(username + '_session', nonce);
-  if (authConfig.ip_changed_action && user_ip) await ENV.put(username + '_ip', user_ip);
+  if (authConfig.single_session) await usersKV().put(username + '_session', nonce);
+  if (authConfig.ip_changed_action && user_ip) await usersKV().put(username + '_ip', user_ip);
   return `session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${86400 * authConfig.login_days}`;
 }
 
@@ -304,8 +329,8 @@ async function readSession(request, user_ip) {
   let s;
   try { s = JSON.parse(await unseal(token)); } catch (_) { return { error: 'Invalid session' }; }
   if (!s || !s.u || !(s.e > Date.now())) return { error: 'Session expired' };
-  if (authConfig.single_session && (await ENV.get(s.u + '_session')) !== s.n) return { error: 'Signed in somewhere else' };
-  if (authConfig.ip_changed_action && user_ip && (await ENV.get(s.u + '_ip')) !== user_ip) return { error: 'IP changed, please sign in again' };
+  if (authConfig.single_session && (await usersKV().get(s.u + '_session')) !== s.n) return { error: 'Signed in somewhere else' };
+  if (authConfig.ip_changed_action && user_ip && (await usersKV().get(s.u + '_ip')) !== user_ip) return { error: 'IP changed, please sign in again' };
   if (!(await findUser(s.u))) return { error: 'Account not found' };
   return { user: s.u };
 }
@@ -314,11 +339,13 @@ async function findUser(username) {
   if (!username) return null;
   const db = String(authConfig.login_database).toLowerCase();
   if (db === 'kv') {
-    const pw = await ENV.get(username);
+    // createSession() keeps "<user>_session" and "<user>_ip" in the same namespace; those are not accounts.
+    if (/_(session|ip)$/.test(username)) return null;
+    const pw = await usersKV().get(username);
     return pw === null ? null : { username, password: pw };
   }
   if (db === 'd1') {
-    const row = await DB.prepare('SELECT username, password FROM users WHERE username = ?').bind(username).first();
+    const row = await usersDB().prepare('SELECT username, password FROM users WHERE username = ?').bind(username).first();
     return row || null;
   }
   return authConfig.users_list.find(u => u.username === username) || null;
@@ -367,7 +394,8 @@ class GoogleDrive {
     this.root = authConfig.roots[order];
     this.paths = new Map([['/', this.root.id]]);
     this.files = new Map();
-    this.passwords = new Map();
+    this.nodes = new Map(); // folder id -> { node, t }, used to walk up to a root
+    this.locks = new Map(); // folder id -> { file, t }, file is the id of its .password or null
     const r = this.root;
     this.creds = (r.client_id && r.client_secret && r.refresh_token) || (r.service_account && r.service_account_json) ? r : authConfig;
   }
@@ -384,6 +412,13 @@ class GoogleDrive {
     return res;
   }
 
+  // For access checks: an API error must stop the request, never read as "nothing there".
+  async apiStrict(path, params) {
+    const res = await this.api(path, params);
+    if (!res.ok) throw new Error('Google Drive error ' + res.status);
+    return res.json();
+  }
+
   async apiJSON(path, params) {
     const res = await this.api(path, params);
     if (!res.ok) return null;
@@ -394,20 +429,26 @@ class GoogleDrive {
     return this.apiJSON('/files/' + encodeURIComponent(id), { fields: ITEM_FIELDS, supportsAllDrives: true });
   }
 
-  async realRootId() {
-    if (!this._realRoot) this._realRoot = (await this.findItemById('root'))?.id || 'root';
+  // The configured root's id, with the "root" alias resolved to the real My Drive id.
+  async rootId() {
+    if (this.root.id !== 'root') return this.root.id;
+    if (!this._realRoot) this._realRoot = (await this.apiStrict('/files/root', { fields: 'id' })).id;
     return this._realRoot;
   }
 
-  // Resolve "/a/b/" to a folder id, caching each level.
   async findPathId(path) {
-    if (this.paths.has(path)) return this.paths.get(path);
+    return (await this.folderIds(path))?.pop() || null;
+  }
+
+  // Resolve "/a/b/" to its folder ids [root, a, b], caching each level. Null when it does not exist.
+  async folderIds(path) {
     let cur = '/';
     let id = this.paths.get('/');
+    const ids = [id];
     for (const name of path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)) {
       cur += name + '/';
       if (!this.paths.has(cur)) {
-        const r = await this.apiJSON('/files', {
+        const r = await this.apiStrict('/files', {
           q: `'${qEsc(id)}' in parents and mimeType = '${FOLDER_MIME}' and name = '${qEsc(decodeURIComponent(name))}' and trashed = false`,
           fields: 'files(id)', includeItemsFromAllDrives: true, supportsAllDrives: true, pageSize: 1,
         });
@@ -416,8 +457,9 @@ class GoogleDrive {
         this.paths.set(cur, found);
       }
       id = this.paths.get(cur);
+      ids.push(id);
     }
-    return id;
+    return ids;
   }
 
   async getFile(path) {
@@ -432,6 +474,7 @@ class GoogleDrive {
       includeItemsFromAllDrives: true, supportsAllDrives: true, pageSize: 1,
     });
     const file = r?.files?.[0] || null;
+    if (isPasswordFile(file)) return null;
     if (file) this.files.set(path, file);
     return file;
   }
@@ -452,16 +495,101 @@ class GoogleDrive {
     return this.listFolder(await this.findPathId(path), page_token, page_index);
   }
 
-  async folderPassword(path) {
-    if (this.passwords.has(path)) return this.passwords.get(path);
-    const file = await this.getFile(path + '.password');
-    let pw = null;
-    if (file) {
-      const res = await this.api('/files/' + file.id, { alt: 'media', supportsAllDrives: true });
-      pw = res.ok ? (await res.text()).trim() : null;
+  // Which of these folders contain a .password file? Returns Map(folder id -> password file id).
+  async lockFiles(ids) {
+    const old = Date.now() - LOCK_TTL;
+    const missing = [...new Set(ids)].filter(id => !(this.locks.get(id)?.t > old));
+    for (let i = 0; i < missing.length; i += 40) {
+      const chunk = missing.slice(i, i + 40);
+      const found = new Map();
+      let pageToken;
+      do {
+        const r = await this.apiStrict('/files', {
+          q: `name = '${PASSWORD_FILE}' and trashed = false and (${chunk.map(id => `'${qEsc(id)}' in parents`).join(' or ')})`,
+          fields: 'nextPageToken, files(id, parents)', pageSize: 100, pageToken, includeItemsFromAllDrives: true, supportsAllDrives: true,
+        });
+        for (const f of r.files || []) for (const p of f.parents || []) found.set(p, f.id);
+        pageToken = r.nextPageToken;
+      } while (pageToken);
+      for (const id of chunk) this.locks.set(id, { file: found.get(id) || null, t: Date.now() });
     }
-    this.passwords.set(path, pw);
-    return pw;
+    return new Map(ids.filter(id => this.locks.get(id).file).map(id => [id, this.locks.get(id).file]));
+  }
+
+  // Checks a folder chain [root, ..., folder] against the supplied password. The nearest
+  // .password file applies to everything below it. Returns the index of the locked folder, or -1.
+  async lockedAt(ids, password) {
+    if (!authConfig.enable_password_file_verify) return -1;
+    if (ids[0] === 'root') ids = [await this.rootId(), ...ids.slice(1)];
+    const files = await this.lockFiles(ids);
+    for (let i = ids.length - 1; i >= 0; i--) {
+      if (!files.has(ids[i])) continue;
+      const res = await this.api('/files/' + files.get(ids[i]), { alt: 'media', supportsAllDrives: true });
+      if (!res.ok) throw new Error('Could not read a folder password (' + res.status + ')');
+      const pw = (await res.text()).trim();
+      if (pw) return (await safeEqual(pw, String(password || ''))) ? -1 : i;
+    }
+    return -1;
+  }
+
+  // Load folders by id into this.nodes: one batch request per 100 folders, so checking a whole
+  // page of search results stays well inside the Workers subrequest limit.
+  async loadNodes(ids) {
+    const old = Date.now() - NODE_TTL;
+    const missing = [...new Set(ids)].filter(id => !(this.nodes.get(id)?.t > old));
+    const params = query({ fields: NODE_FIELDS, supportsAllDrives: true });
+    for (let i = 0; i < missing.length; i += 100) {
+      const chunk = missing.slice(i, i + 100);
+      const body = chunk.map(id => `--gdi\r\nContent-Type: application/http\r\n\r\nGET /drive/v3/files/${encodeURIComponent(id)}?${params}\r\n\r\n`).join('') + '--gdi--\r\n';
+      const res = await fetchRetry(BATCH_API, { method: 'POST', headers: await this.headers({ 'Content-Type': 'multipart/mixed; boundary=gdi' }), body });
+      if (!res.ok) throw new Error('Google Drive error ' + res.status);
+      const boundary = (res.headers.get('Content-Type') || '').match(/boundary="?([^";]+)/)?.[1];
+      if (!boundary) throw new Error('Unexpected Google Drive batch response');
+      for (const part of (await res.text()).split('--' + boundary)) {
+        if (!/^HTTP\/[\d.]+ 200/m.test(part)) continue; // unreadable folders stay unknown, so nothing below them is shown
+        const node = JSON.parse(part.slice(part.indexOf('{'), part.lastIndexOf('}') + 1));
+        this.nodes.set(node.id, { node, t: Date.now() });
+      }
+    }
+  }
+
+  // Place files in the configured roots by walking up their parents. For each item returns
+  // { order, ids, names } (folder ids from the root down, names below the root), or null when
+  // the item is not inside any root and so must not be shown.
+  async locate(items, ownRootOnly = false) {
+    const roots = new Map();
+    for (const gd of ownRootOnly ? [this] : [this, ...drives().filter(d => d !== this)]) {
+      try {
+        const id = await gd.rootId();
+        if (!roots.has(id)) roots.set(id, gd.order);
+      } catch (_) { /* a drive we can't reach has nothing to show */ }
+    }
+    let level = items;
+    for (let depth = 0; depth < 64 && level.length; depth++) {
+      const ids = [...new Set(level.filter(f => !roots.has(f.id)).map(f => f.parents?.[0]).filter(p => p && !roots.has(p)))];
+      await this.loadNodes(ids);
+      level = ids.map(id => this.nodes.get(id)?.node).filter(Boolean);
+    }
+    return items.map(item => {
+      const chain = [];
+      let cur = item;
+      for (let depth = 0; depth < 64 && cur; depth++) {
+        const root = roots.has(cur.id) ? cur.id : cur.parents?.[0];
+        if (root !== cur.id) chain.unshift(cur);
+        if (roots.has(root)) {
+          return { order: roots.get(root), ids: [root, ...chain.filter(f => f.mimeType === FOLDER_MIME).map(f => f.id)], names: chain.map(f => f.name) };
+        }
+        cur = this.nodes.get(root)?.node;
+      }
+      return null;
+    });
+  }
+
+  // Keep only the search results a visitor may see, and tag each with the drive it is in.
+  async visible(files) {
+    const places = await this.locate(files, !authConfig.search_all_drives);
+    const locked = authConfig.enable_password_file_verify ? await this.lockFiles(places.flatMap(p => p?.ids || [])) : new Map();
+    return files.map((file, i) => ({ file, place: places[i] })).filter(({ place }) => place && !place.ids.some(id => locked.has(id)));
   }
 
   async search(keyword, page_token = null, page_index = 0) {
@@ -473,37 +601,21 @@ class GoogleDrive {
     else { params.corpora = 'user'; delete params.includeItemsFromAllDrives; }
     Object.assign(params, {
       q: `trashed = false and ${HIDDEN_Q} and (${words.map(w => `name contains '${w}'`).join(' and ')})`,
-      fields: LIST_FIELDS, pageSize: authConfig.search_result_list_page_size, orderBy: 'folder, name',
+      fields: SEARCH_FIELDS, pageSize: authConfig.search_result_list_page_size, orderBy: 'folder, name',
       pageToken: page_token || undefined,
     });
     const r = await this.apiJSON('/files', params);
     return { nextPageToken: r?.nextPageToken || null, curPageIndex: page_index, data: { files: r?.files || [] } };
   }
 
-  // Walk up the parent chain until we meet a configured root. Returns [path, driveOrder] or null.
+  // Returns [path, driveOrder] for an item inside a configured root, or null.
   async findPathById(id) {
-    const top = this.isSharedDrive ? this.root.id : await this.realRootId();
-    const rootIds = authConfig.roots.map(r => r.id);
-    const chain = [];
-    let item = await this.findItemById(id);
-    if (!item) return null;
-    chain.push(item);
-    for (let depth = 0; depth < 64; depth++) {
-      const parent = item.parents?.[0];
-      if (!parent) return null;
-      let idx = rootIds.indexOf(parent);
-      if (idx < 0 && parent === top) idx = this.order;
-      if (idx >= 0) {
-        const names = chain.map(f => encodeURIComponent(f.name)).reverse();
-        let path = '/' + names.join('/');
-        if (chain[0].mimeType === FOLDER_MIME) path += '/';
-        return [path, idx];
-      }
-      item = await this.findItemById(parent);
-      if (!item) return null;
-      chain.push(item);
-    }
-    return null;
+    const item = await this.findItemById(id);
+    if (!item || isPasswordFile(item)) return null;
+    const [place] = await this.locate([item]);
+    if (!place) return null;
+    const path = '/' + place.names.map(encodeURIComponent).join('/');
+    return [place.names.length && item.mimeType === FOLDER_MIME ? path + '/' : path, place.order];
   }
 }
 
@@ -516,11 +628,11 @@ function drives() {
 // ---------------------------------------------------------------------------
 // Turn raw Drive file objects into client-safe ones (ids sealed, links signed)
 // ---------------------------------------------------------------------------
-async function publicFile(file, gd, user_ip, extra = {}) {
+async function publicFile(file, gd, visitor, extra = {}) {
   // eslint-disable-next-line no-unused-vars -- driveId and parents are left out on purpose
   const { id, driveId, parents, ...rest } = file;
   const out = { ...rest, id: await seal(id + '|' + gd.order), ...extra };
-  if (file.mimeType !== FOLDER_MIME) out.link = await generateLink(id, gd.order, user_ip);
+  if (file.mimeType !== FOLDER_MIME) out.link = await generateLink(id, gd.order, visitor);
   return out;
 }
 
@@ -593,14 +705,26 @@ function messagePage(title, message, status = 200, action = '') {
 // ---------------------------------------------------------------------------
 // Downloads
 // ---------------------------------------------------------------------------
-async function download(gd, id, request, inline, exportFmt) {
+// CORS headers for a download. With separate download domains, players on the site that issued
+// the link (`site`) must be able to read the file; anyone else only when enable_cors_file_down is on.
+function downloadCors(request, site) {
+  let allow = authConfig.enable_cors_file_down ? '*' : '';
+  const origin = request.headers.get('Origin');
+  try { if (!allow && site && new URL(origin).hostname === site) allow = origin; } catch (_) { /* no usable Origin */ }
+  return allow ? { 'Access-Control-Allow-Origin': allow, 'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges', Vary: 'Origin' } : {};
+}
+
+async function download(gd, id, request, inline, exportFmt, site) {
   const dlDomains = domains_for_dl.filter(Boolean);
-  if (uiConfig.second_domain_for_dl === true && dlDomains.length && !dlDomains.some(d => request.url.startsWith(d))) {
-    return messagePage('Downloads disabled', 'Downloads are served from another domain. Use the download button on the file page.', 403);
-  }
+  // With separate download domains this site only serves small previews (text, README.md, subtitles),
+  // which the page has to read from its own origin.
+  const elsewhere = uiConfig.second_domain_for_dl === true && dlDomains.length && !dlDomains.some(d => request.url.startsWith(d));
+  const disabled = () => messagePage('Downloads disabled', 'Downloads are served from another domain. Use the download button on the file page.', 403);
+  if (elsewhere && new URL(request.url).searchParams.get('preview') !== '1') return disabled();
   const file = await gd.findItemById(id);
-  if (!file) return messagePage('Not found', 'This file does not exist or is no longer shared.', 404);
-  const cors = authConfig.enable_cors_file_down ? { 'Access-Control-Allow-Origin': '*' } : {};
+  if (!file || isPasswordFile(file)) return messagePage('Not found', 'This file does not exist or is no longer shared.', 404);
+  if (elsewhere && !(file.size && Number(file.size) <= PREVIEW_MAX)) return disabled();
+  const cors = downloadCors(request, site);
   const disposition = name => (inline ? 'inline' : 'attachment') + `; filename*=UTF-8''${encodeURIComponent(name)}`;
 
   const formats = GDOC_EXPORT_FORMATS[file.mimeType];
@@ -622,6 +746,7 @@ async function download(gd, id, request, inline, exportFmt) {
   headers.set('Content-Disposition', disposition(file.name));
   headers.set('Accept-Ranges', 'bytes');
   headers.delete('Set-Cookie');
+  headers.delete('Access-Control-Allow-Origin');
   for (const [k, v] of Object.entries(cors)) headers.set(k, v);
   return new Response(res.body, { status: res.status, headers });
 }
@@ -643,10 +768,26 @@ async function thumbnail(gd, id, request) {
 // ---------------------------------------------------------------------------
 // Request handling
 // ---------------------------------------------------------------------------
+const passwordNeeded = lock => json({ error: { code: 401, message: 'Password required', lock } });
+
+// Was this request made from one of our own pages? `host` is the site a signed link was issued
+// on, which differs from this one when downloads use a separate domain.
+function fromThisSite(request, url, host) {
+  if (request.headers.get('Sec-Fetch-Site') === 'same-origin') return true;
+  try {
+    const from = new URL(request.headers.get('Referer')).hostname;
+    return from === url.hostname || from === host;
+  } catch (_) {
+    return false;
+  }
+}
+const directLinkPage = url => messagePage('Direct link', 'Open this link from the site to continue.', 401, `<a class="btn btn-primary" href="${escHtml(url.href)}">Continue</a>`);
+
 async function handleRequest(request) {
   const url = new URL(request.url);
   const path = url.pathname;
   const user_ip = request.headers.get('CF-Connecting-IP') || '';
+  const visitor = { ip: user_ip, host: url.hostname };
   const method = request.method;
 
   // Static UI assets (embedded at build time)
@@ -734,8 +875,10 @@ async function handleRequest(request) {
     if (!(p.e > Date.now())) return messagePage('Link expired', 'This download link has expired. Open the file page again to get a new one.', 410);
     if (p.p && p.p !== user_ip) return messagePage('Link locked', 'This download link only works on the network it was created on.', 403);
     const gd = gdList[p.d] || gdList[0];
+    if (method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...downloadCors(request, p.h), 'Access-Control-Allow-Headers': 'Range', 'Access-Control-Max-Age': '86400' } });
+    if ((authConfig.direct_link_protection || gd.root.protect_file_link) && !fromThisSite(request, url, p.h)) return directLinkPage(url);
     if (url.searchParams.get('thumb') === '1') return thumbnail(gd, p.i, request);
-    return download(gd, p.i, request, url.searchParams.get('inline') === 'true', url.searchParams.get('fmt'));
+    return download(gd, p.i, request, url.searchParams.get('inline') === 'true', url.searchParams.get('fmt'), p.h);
   }
 
   // ---- ID lookups: /?driveid=ID and /findpath?id=ID ----
@@ -746,19 +889,13 @@ async function handleRequest(request) {
       const found = await gd.findPathById(lookupId).catch(() => null);
       if (found) return redirect(`/${found[1]}:${found[0]}${view ? '?a=view' : ''}`);
     }
-    if (await gdList[0].findItemById(lookupId)) return redirect('/fallback?id=' + encodeURIComponent(await seal(lookupId + '|0')) + (view ? '&a=view' : ''));
     return messagePage('Not found', 'No file with that ID is shared here.', 404);
   }
 
   if (path === '/') return htmlResponse(shell({ page: 'home' }));
   if (path === '/fallback') return htmlResponse(shell({ page: 'fallback' }));
 
-  if (authConfig.direct_link_protection) {
-    const referer = request.headers.get('Referer');
-    if (!referer || new URL(referer).hostname !== url.hostname) {
-      return messagePage('Direct link', 'Open this link from the site to continue.', 401, `<a class="btn btn-primary" href="${escHtml(url.href)}">Continue</a>`);
-    }
-  }
+  if (authConfig.direct_link_protection && !fromThisSite(request, url)) return directLinkPage(url);
 
   // ---- Drive routes: /N:command and /N:/path ----
   const m = path.match(/^\/(\d+):(.*)$/);
@@ -773,12 +910,9 @@ async function handleRequest(request) {
       if (method !== 'POST') return htmlResponse(shell({ page: 'search', q: url.searchParams.get('q') || '' }, { current: gd.order }));
       const body = await request.json().catch(() => ({}));
       const result = await gd.search(body.q, body.page_token, Number(body.page_index) || 0);
-      const rootIds = authConfig.roots.map(r => r.id);
-      result.data.files = await Promise.all(result.data.files.map(f => {
-        // rootIdx: >=0 file lives in that configured shared drive, -1 My Drive (walk parents), -2 unknown shared drive
-        const rootIdx = f.driveId ? (rootIds.includes(f.driveId) ? rootIds.indexOf(f.driveId) : -2) : -1;
-        return publicFile(f, gd, user_ip, { rootIdx });
-      }));
+      // Drive searches the whole account, so drop anything outside the configured roots or in a locked folder.
+      const found = await gd.visible(result.data.files);
+      result.data.files = await Promise.all(found.map(({ file, place }) => publicFile(file, gd, visitor, { rootIdx: place.order })));
       return json(result);
     }
     if (command === 'id2path' && method === 'POST') {
@@ -796,14 +930,16 @@ async function handleRequest(request) {
       let ref;
       try { ref = await openId(body.id); } catch (_) { return json({ error: { message: 'Invalid ID' } }, 400); }
       const fgd = gdList[ref.order] || gd;
+      const item = await fgd.findItemById(ref.id);
+      const [place] = item && !isPasswordFile(item) ? await fgd.locate([item]) : [];
+      if (!place) return json({ error: { message: 'File not found' } }, 404);
+      if ((await fgd.lockedAt(place.ids, body.password)) >= 0) return passwordNeeded();
       if (body.type === 'folder') {
         const result = await fgd.listFolder(ref.id, body.page_token, Number(body.page_index) || 0);
-        result.data.files = await Promise.all(result.data.files.map(f => publicFile(f, fgd, user_ip)));
+        result.data.files = await Promise.all(result.data.files.map(f => publicFile(f, fgd, visitor)));
         return json(result);
       }
-      const item = await fgd.findItemById(ref.id);
-      if (!item) return json({ error: { message: 'File not found' } }, 404);
-      return json(await publicFile(item, fgd, user_ip));
+      return json(await publicFile(item, fgd, visitor));
     }
     if (command === 'quota' && method === 'GET') {
       const r = await gd.apiJSON('/about', { fields: 'storageQuota' });
@@ -813,21 +949,27 @@ async function handleRequest(request) {
   }
 
   const filePath = rest;
+  // Path of the password-protected folder this path is in, or null when it is open (or unlocked).
+  const lockFor = async password => {
+    if (!authConfig.enable_password_file_verify) return null;
+    const folder = filePath.slice(0, filePath.lastIndexOf('/') + 1);
+    const ids = await gd.folderIds(folder);
+    const at = ids ? await gd.lockedAt(ids, password) : -1;
+    return at < 0 ? null : '/' + folder.split('/').filter(Boolean).slice(0, at).map(s => s + '/').join('');
+  };
 
   if (method === 'POST') {
     const body = await request.json().catch(() => ({}));
+    const lock = await lockFor(body.password);
+    if (lock) return passwordNeeded(lock);
     if (filePath.endsWith('/')) {
-      if (authConfig.enable_password_file_verify) {
-        const pw = await gd.folderPassword(filePath);
-        if (pw && !(await safeEqual(pw, String(body.password || '')))) return json({ error: { code: 401, message: 'Password required' } });
-      }
       const result = await gd.listPath(filePath, body.page_token, Number(body.page_index) || 0);
-      result.data.files = await Promise.all(result.data.files.map(f => publicFile(f, gd, user_ip)));
+      result.data.files = await Promise.all(result.data.files.map(f => publicFile(f, gd, visitor)));
       return json(result);
     }
     const file = await gd.getFile(filePath);
     if (!file) return json({ error: { message: 'File not found' } }, 404);
-    return json(await publicFile(file, gd, user_ip));
+    return json(await publicFile(file, gd, visitor));
   }
 
   if (filePath.endsWith('/') || url.searchParams.has('a')) {
@@ -835,22 +977,22 @@ async function handleRequest(request) {
   }
 
   // Direct path download, e.g. /0:/Movies/file.mp4
-  if (gd.root.protect_file_link && authConfig.enable_login) {
-    const s = await readSession(request, user_ip);
-    if (!s.user) return htmlResponse(loginPage(), 401);
-  }
+  if (gd.root.protect_file_link && !fromThisSite(request, url)) return directLinkPage(url);
+  if (await lockFor()) return redirect(`${path}?a=view`); // the file page asks for the password
   const file = await gd.getFile(filePath);
   if (!file) return messagePage('Not found', 'This file does not exist.', 404);
   return download(gd, file.id, request, url.searchParams.get('inline') === 'true', url.searchParams.get('fmt'));
 }
 
-addEventListener('fetch', event => {
-  event.respondWith(
-    handleRequest(event.request).catch(err => {
+export default {
+  async fetch(request) {
+    try {
+      return await handleRequest(request);
+    } catch (err) {
       console.error(err && err.stack ? err.stack : err);
       const msg = dev_mode ? String(err && err.message) : 'Something went wrong. Please try again.';
-      if (event.request.method === 'POST') return json({ error: { message: msg } }, 500);
+      if (request.method === 'POST') return json({ error: { message: msg } }, 500);
       return messagePage('Server error', msg, 500);
-    })
-  );
-});
+    }
+  },
+};

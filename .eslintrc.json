@@ -3,7 +3,8 @@
   "env": { "browser": true, "worker": true, "node": true, "es2022": true },
   "extends": ["eslint:recommended"],
   "parserOptions": { "ecmaVersion": "latest", "sourceType": "script" },
-  "globals": { "ENV": "readonly", "DB": "readonly", "TEMPLATE_URL": "readonly" },
+  "globals": { "TEMPLATE_URL": "readonly" },
+  "overrides": [{ "files": ["src/worker.js"], "parserOptions": { "sourceType": "module" } }],
   "ignorePatterns": ["dist/", "node_modules/", ".wrangler/"],
   "rules": {
     "no-unused-vars": ["warn", { "args": "none", "caughtErrors": "none" }],
