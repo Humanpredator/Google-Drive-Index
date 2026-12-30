@@ -90,7 +90,7 @@ const hmac_base_key = env('HMAC_BASE_KEY', '');
 
 const uiConfig = {
   "theme": "auto", // "auto" | "dark" | "light"
-  "accent_color": "#6366f1", // any CSS colour
+  "accent_color": "#2e90d1", // any CSS colour
   "version": "3.0.0", // do not edit
   "debug_mode": false, // show a request log panel at the bottom of the page
   "logo_image": false, // true: logo_link_name is an image URL; false: it is text
@@ -647,14 +647,14 @@ async function openId(token) {
 // ---------------------------------------------------------------------------
 // HTML
 // ---------------------------------------------------------------------------
-const DEFAULT_FAVICON = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#6366f1"/><path d="M8 11.5A2.5 2.5 0 0 1 10.5 9h4l2 2.5h5A2.5 2.5 0 0 1 24 14v6.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 8 20.5z" fill="#fff"/></svg>');
+const DEFAULT_FAVICON = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#2e90d1"/><path d="M8 11.5A2.5 2.5 0 0 1 10.5 9h4l2 2.5h5A2.5 2.5 0 0 1 24 14v6.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 8 20.5z" fill="#fff"/></svg>');
 
 function assetUrl(kind) {
   return `/__gdi/${GDI_ASSETS ? GDI_ASSETS.hash : 'dev'}/app.${kind}`;
 }
 
 function themeBoot() {
-  return `<script>(function(){try{var u=localStorage.getItem('gdi-theme'),t=(u==='dark'||u==='light')?u:String(${safeJSON(uiConfig.theme || 'auto')}).toLowerCase();if(['dark','darkly','cyborg','slate','solar','superhero','vapor','quartz'].indexOf(t)>=0)t='dark';else if(t!=='auto')t='light';if(t==='auto')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;document.documentElement.style.setProperty('--accent',${safeJSON(uiConfig.accent_color || '#6366f1')});}catch(e){}})();</script>`;
+  return `<script>(function(){try{var u=localStorage.getItem('gdi-theme'),t=(u==='dark'||u==='light')?u:String(${safeJSON(uiConfig.theme || 'auto')}).toLowerCase();if(['dark','darkly','cyborg','slate','solar','superhero','vapor','quartz'].indexOf(t)>=0)t='dark';else if(t!=='auto')t='light';if(t==='auto')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;document.documentElement.style.setProperty('--accent',${safeJSON(uiConfig.accent_color || '#2e90d1')});}catch(e){}})();</script>`;
 }
 
 function head(title) {
@@ -789,14 +789,14 @@ async function download(gd, id, request, inline, exportFmt, site) {
   return new Response(res.body, { status: res.status, headers });
 }
 
-async function thumbnail(gd, id, request) {
+async function thumbnail(gd, id, request, size) {
   const cache = caches.default;
-  const cacheKey = new Request(new URL(request.url).origin + '/__thumb/' + gd.order + '/' + id);
+  const cacheKey = new Request(new URL(request.url).origin + '/__thumb/' + size + '/' + gd.order + '/' + id);
   const hit = await cache.match(cacheKey);
   if (hit) return hit;
   const meta = await gd.apiJSON('/files/' + id, { fields: 'thumbnailLink', supportsAllDrives: true });
   if (!meta?.thumbnailLink) return new Response(null, { status: 404 });
-  const img = await fetch(meta.thumbnailLink.replace(/=s\d+$/, '=s400'), { headers: await gd.headers() });
+  const img = await fetch(meta.thumbnailLink.replace(/=s\d+$/, '=s' + size), { headers: await gd.headers() });
   if (!img.ok) return new Response(null, { status: 404 });
   const out = new Response(img.body, { headers: { 'Content-Type': img.headers.get('Content-Type') || 'image/jpeg', 'Cache-Control': 'private, max-age=86400' } });
   await cache.put(cacheKey, out.clone()).catch(() => {});
@@ -921,7 +921,8 @@ async function handleRequest(request) {
     const gd = gdList[p.d] || gdList[0];
     if (method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...downloadCors(request, p.h), 'Access-Control-Allow-Headers': 'Range', 'Access-Control-Max-Age': '86400' } });
     if ((authConfig.direct_link_protection || gd.root.protect_file_link) && !fromThisSite(request, url, p.h)) return directLinkPage(url);
-    if (url.searchParams.get('thumb') === '1') return thumbnail(gd, p.i, request);
+    const thumb = url.searchParams.get('thumb');
+    if (thumb === '1' || thumb === '2') return thumbnail(gd, p.i, request, thumb === '2' ? 1600 : 400); // tile, or video page
     return download(gd, p.i, request, url.searchParams.get('inline') === 'true', url.searchParams.get('fmt'), p.h);
   }
 

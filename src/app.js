@@ -99,6 +99,8 @@
     mail: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
     more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
     play: '<path d="M6 3l14 9-14 9V3z"/>',
+    back: '<path d="M19 12H5M12 19l-7-7 7-7"/>',
+    restart: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
     pause: '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>',
     bug: '<path d="M8 2l1.88 1.88M14.12 3.88 16 2M9 7.13v-1a3 3 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6M12 20v-9M6.53 9C4.6 8.8 3 7.1 3 5M6 13H2M3 21c0-2.1 1.7-3.9 3.8-4M20.97 5c0 2.1-1.6 3.8-3.5 4M22 13h-4M17.2 17c2.1.1 3.8 1.9 3.8 4"/>',
   };
@@ -224,11 +226,11 @@
   function parseRoute() {
     const p = location.pathname;
     const sp = new URLSearchParams(location.search);
-    if (p === '/fallback') return { page: sp.has('a') ? 'file' : 'list', fallback: true, id: sp.get('id') || '', drive: 0 };
+    if (p === '/fallback') return { page: sp.has('a') ? 'file' : 'list', fallback: true, id: sp.get('id') || '', drive: 0, play: sp.has('play') };
     let m = p.match(/^\/(\d+):search$/);
     if (m) return { page: 'search', drive: +m[1], q: sp.get('q') || '' };
     m = p.match(/^\/(\d+):(\/.*)$/);
-    if (m) return { page: m[2].endsWith('/') ? 'list' : 'file', drive: +m[1], path: m[2] };
+    if (m) return { page: m[2].endsWith('/') ? 'list' : 'file', drive: +m[1], path: m[2], play: sp.has('play') };
     return { page: 'home', drive: 0 };
   }
 
@@ -237,7 +239,8 @@
 
   function navigate(url, replace = false) {
     if (url === location.pathname + location.search && !replace) return;
-    history[replace ? 'replaceState' : 'pushState']({ y: 0 }, '', url);
+    // Only a video's own page links to its player, so closing the player can go back to that page.
+    history[replace ? 'replaceState' : 'pushState']({ y: 0, film: !replace && /[?&]play=/.test(url) }, '', url);
     render();
     window.scrollTo(0, 0);
   }
@@ -252,7 +255,15 @@
     e.preventDefault();
     navigate(url.pathname + url.search);
   });
-  window.addEventListener('popstate', () => render());
+  let landOn = '';
+  window.addEventListener('popstate', () => {
+    if (landOn) {
+      history.replaceState(history.state, '', landOn);
+      document.title = ''; // the tab would keep the title this entry had before
+    }
+    landOn = '';
+    render();
+  });
 
   // ---------------------------------------------------------------------------
   // Chrome: header + footer (rendered once)
@@ -758,9 +769,39 @@ ${head}
   }
 
   // ---- File page ----
+  // "Show.Name.S01E02.The.Return.1080p.WEB-DL.mkv" -> title, year, episode and quality tags.
+  const TAGS = /\b(2160p|1440p|1080p|720p|480p|4K|UHD|HDR10\+?|HDR|Dolby[ .]?Vision|DV|10bit|x26[45]|H\.?26[45]|HEVC|AVC|AV1|Blu-?Ray|BDRip|BRRip|REMUX|WEB[-. ]?DL|WEB[-. ]?Rip|HDTV|HDRip|DVDRip|DDP?\+?[. ]?[257]\.[01]|DTS(?:-HD)?|TrueHD|Atmos|AAC(?:[. ]?[257]\.[01])?|FLAC)(?![a-z0-9])/gi;
+  function filmInfo(name) {
+    let s = name.replace(/\.[a-z0-9]{2,5}$/i, '');
+    for (let i = 0; i < 2; i++) s = s.replace(/^\s*(?:\[[^\]]*\]|@\S+|www\.\S+)\s*[-–_]*\s*/i, '') || s;
+    const tidy = t => (/\s/.test(t.trim()) ? t.replace(/_/g, ' ') : t.replace(/[._]+/g, ' ')).replace(/\s+/g, ' ').replace(/^[\s.–-]+|[\s.([{–-]+$/g, '');
+    const found = [...s.matchAll(TAGS)];
+    const tags = [...new Map(found.map(m => [m[0].toLowerCase(), m[0].replace(/^(DDP?\+?|AAC)[. ]/i, '$1 ')])).values()].slice(0, 5);
+    let end = found.length ? found[0].index : s.length;
+    const ep = s.match(/(?:^|[^a-z0-9])S(\d{1,2})[. _]?E(\d{1,3})(?!\d)/i);
+    const years = [...s.slice(0, end).matchAll(/(?<![\dp])(?:19|20)\d{2}(?![\dp])/g)].filter(m => m.index > 0);
+    const year = years.length ? years[years.length - 1] : null;
+    let sub = '';
+    if (ep) {
+      const after = ep.index + ep[0].length;
+      sub = end > after ? tidy(s.slice(after, end)) : '';
+      end = Math.min(end, ep.index);
+    }
+    if (year) end = Math.min(end, year.index);
+    return { title: tidy(s.slice(0, end)) || tidy(s) || name, year: year ? year[0] : '', episode: ep ? `Season ${+ep[1]}, episode ${+ep[2]}` : '', sub, tags };
+  }
+  const clock = t => { const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = String(Math.floor(t % 60)).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`; };
+  const thumbUrl = (f, big) => (f.hasThumbnail && f.link ? localLink(f.link) + '&thumb=' + (big ? 2 : 1) : '');
+
+  let lastFile = null; // the file just shown, so Play and Back don't ask for it again
   async function pageFile() {
     const r = route;
     const mySeq = seq;
+    const key = location.pathname + (r.fallback ? '?id=' + r.id : '');
+    if (lastFile?.key === key && Date.now() - lastFile.t < 10 * 60 * 1000) {
+      setTitle(lastFile.file.name);
+      return showFile(lastFile.file, mySeq);
+    }
     const name = r.fallback ? '' : safeDecode(r.path.split('/').pop());
     setTitle(name || 'File');
     content().innerHTML = `${r.fallback ? crumbs([{ label: 'Home', href: '/', icon: 'home' }, { label: 'File' }]) : pathCrumbs(r.drive, r.path, true)}
@@ -777,6 +818,14 @@ ${head}
     if (file.error?.code === 401) return askPassword($('.viewer'), pwKey(r.fallback ? r.id : `/${r.drive}:${file.error.lock}`));
     if (file.mimeType === FOLDER) return navigate(location.pathname + '/', true);
     setTitle(file.name);
+    lastFile = { key, file, t: Date.now() };
+    showFile(file, mySeq);
+  }
+  function showFile(file, mySeq) {
+    const video = kindOf(file) === 'video';
+    if (video && route.play && !UI.disable_player) return openTheater(file, mySeq);
+    if (video) return pageFilm(file, mySeq);
+    if (!$('.viewer')) content().innerHTML = '<section class="viewer"></section>';
     renderViewer(file, mySeq);
   }
 
@@ -789,13 +838,108 @@ ${head}
     ['1DM', (u, n) => `intent:${u}#Intent;component=idm.internet.download.manager/idm.internet.download.manager.Downloader;S.title=${encodeURIComponent(n)};end`],
   ];
 
+  const openInMenu = (file, url, right) => `<div class="menu"><button class="btn" data-menu>${icon('external')}Open in${icon('down', 'sm')}</button>
+          <div class="menu-pop${right ? ' right' : ''}">${OPEN_IN.map(([label, fn]) => `<a class="menu-item" href="${esc(fn(url, file.name))}" data-native>${esc(label)}</a>`).join('')}</div></div>`;
+  const detailUrl = () => location.pathname + (route.fallback ? `?id=${encodeURIComponent(route.id)}&a=view` : '?a=view');
+
+  // ---- Video page: poster, facts and actions. Play opens the full-window player. ----
+  function pageFilm(file, mySeq) {
+    const url = absLink(file.link);
+    const info = filmInfo(file.name);
+    const canPlay = !UI.disable_player;
+    const at = canPlay && PLAYER.remember_position !== false ? savedPos(posKey()) : 0;
+    const art = UI.poster || thumbUrl(file, true);
+    const playUrl = esc(detailUrl() + '&play=1');
+    const inner = `${icon('video')}${art ? `<img src="${esc(art)}" alt="" onerror="this.remove()">` : ''}`;
+    const facts = [info.year, info.episode, extOf(file).toUpperCase(), UI.display_size ? formatSize(file.size) : '', UI.display_time ? formatDate(file.modifiedTime) : ''].filter(Boolean);
+    const plain = (PLAYER.player || 'movi') !== 'movi' && /^(mkv|avi|wmv|flv|rmvb?|asf)$/.test(extOf(file));
+    content().innerHTML = `<div class="film">
+  ${art ? `<div class="film-backdrop"><img src="${esc(art)}" alt="" onerror="this.parentElement.remove()"></div>` : ''}
+  ${route.fallback ? crumbs([{ label: 'Home', href: '/', icon: 'home' }, { label: info.title }]) : pathCrumbs(route.drive, route.path, true)}
+  <section class="film-main">
+    ${canPlay ? `<a class="film-poster" href="${playUrl}" aria-label="Play">${inner}<span class="film-play">${icon('play')}</span></a>` : `<div class="film-poster">${inner}</div>`}
+    <div>
+      <h1>${esc(info.title)}</h1>
+      ${info.sub ? `<p class="film-sub">${esc(info.sub)}</p>` : ''}
+      <p class="film-facts">${facts.map(f => `<span>${esc(f)}</span>`).join('')}${info.tags.map(t => `<b>${esc(t)}</b>`).join('')}</p>
+      <div class="film-actions">
+        ${canPlay ? `<a class="btn btn-primary play" href="${playUrl}">${icon('play')}${at ? 'Resume from ' + clock(at) : 'Play'}</a>` : ''}
+        ${at ? `<button class="btn" id="restart">${icon('restart')}Start over</button>` : ''}
+        ${UI.disable_video_download ? '' : `<a class="btn" href="${esc(url)}" download>${icon('download')}Download</a>
+        <button class="btn" id="copy-link">${icon('link')}Copy link</button>
+        ${openInMenu(file, url)}`}
+      </div>
+      <p class="film-file">${esc(file.name)}</p>
+      <p class="film-note" id="film-subs" hidden></p>
+      ${plain ? `<p class="film-note">Browsers can't play every ${esc(extOf(file).toUpperCase())} file. If it doesn't play, use “Open in”.</p>` : ''}
+    </div>
+  </section>
+  <section class="film-more" id="film-more" hidden></section>
+</div>`;
+    $('#copy-link')?.addEventListener('click', () => copyText(url));
+    $('#restart')?.addEventListener('click', () => { savePos(posKey(), 0, 0); navigate(detailUrl() + '&play=1'); });
+    findSubtitles(file).then(subs => {
+      if (mySeq !== seq || !subs.length) return;
+      $('#film-subs').textContent = 'Subtitle files: ' + subs.map(s => s.name).join(', ');
+      $('#film-subs').hidden = false;
+    }).catch(() => { /* optional */ });
+    siblings('video').then(all => {
+      const others = all.filter(f => f.name !== file.name);
+      if (mySeq !== seq || !others.length) return;
+      const next = all.findIndex(f => f.name === file.name);
+      const list = all.slice(next + 1).concat(all.slice(0, Math.max(next, 0))).slice(0, 40);
+      const box = $('#film-more');
+      box.innerHTML = '<h2>More in this folder</h2><div class="film-row">' + list.map(f => {
+        const i = filmInfo(f.name);
+        const img = thumbUrl(f);
+        return `<a class="tile" href="${esc(f.href)}" title="${esc(f.name)}"><span class="tile-media">${icon('video')}${img ? `<img loading="lazy" decoding="async" src="${esc(img)}" alt="" onerror="this.remove()">` : ''}<span class="tile-play">${icon('play')}</span></span>
+  <span class="tile-body"><span class="tile-name">${esc(i.sub || i.title)}</span><span class="tile-meta">${esc([i.episode || i.year, UI.display_size ? formatSize(f.size) : ''].filter(Boolean).join(' · '))}</span></span></a>`;
+      }).join('') + '</div>';
+      box.hidden = false;
+    }).catch(() => { /* optional */ });
+  }
+
+  // ---- Full-window player ----
+  function openTheater(file, mySeq) {
+    const box = document.createElement('div');
+    box.className = 'theater';
+    box.innerHTML = `<div class="stage" id="preview"></div>
+<div class="theater-top"><button class="btn btn-ghost btn-icon" id="theater-back" aria-label="Back">${icon('back')}</button><span>${esc(filmInfo(file.name).title)}</span></div>`;
+    content().innerHTML = '';
+    document.body.appendChild(box);
+    document.body.classList.add('theater-on');
+    let idle;
+    const wake = () => {
+      box.classList.remove('idle');
+      clearTimeout(idle);
+      idle = setTimeout(() => { if (!box.querySelector('.spinner, .empty')) box.classList.add('idle'); }, 3000);
+    };
+    const onKey = e => { if (e.key === 'Escape' && !document.fullscreenElement && !e.defaultPrevented) leaveTheater(); };
+    ['pointermove', 'pointerdown', 'keydown'].forEach(n => box.addEventListener(n, wake));
+    document.addEventListener('keydown', onKey);
+    wake();
+    $('#theater-back').addEventListener('click', leaveTheater);
+    onLeave(() => {
+      clearTimeout(idle);
+      document.removeEventListener('keydown', onKey);
+      document.body.classList.remove('theater-on');
+      box.remove();
+    });
+    const stage = $('#preview');
+    previewVideo(stage, file, absLink(file.link), mySeq).catch(err => { if (mySeq === seq) stage.innerHTML = errorState(err); });
+  }
+  // Closing the player always lands on the details of the video that was playing.
+  function leaveTheater() {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (history.state?.film) { landOn = detailUrl(); history.back(); } else navigate(detailUrl(), true);
+  }
+
   function renderViewer(file, mySeq) {
     const kind = kindOf(file);
     const url = absLink(file.link);
     const gd = GDOC[file.mimeType];
-    const noDownload = (kind === 'video' && UI.disable_video_download) || (kind === 'audio' && UI.disable_audio_download);
+    const noDownload = kind === 'audio' && UI.disable_audio_download;
     const meta = [gd ? gd.name : extOf(file).toUpperCase(), formatSize(file.size), formatDate(file.modifiedTime, true)].filter(Boolean);
-    const media = kind === 'video' || kind === 'audio';
 
     let actions = '';
     if (gd) {
@@ -803,8 +947,7 @@ ${head}
     } else if (!noDownload) {
       actions = `<a class="btn btn-primary" href="${esc(url)}" download>${icon('download')}Download</a>
         <button class="btn" id="copy-link">${icon('link')}Copy link</button>
-        ${media ? `<div class="menu"><button class="btn" data-menu>${icon('external')}Open in${icon('down', 'sm')}</button>
-          <div class="menu-pop right">${OPEN_IN.map(([label, fn]) => `<a class="menu-item" href="${esc(fn(url, file.name))}" data-native>${esc(label)}</a>`).join('')}</div></div>` : ''}`;
+        ${kind === 'audio' ? openInMenu(file, url, true) : ''}`;
     }
 
     $('.viewer').outerHTML = `<section class="viewer card">
@@ -817,9 +960,9 @@ ${head}
     $('#copy-link')?.addEventListener('click', () => copyText(url));
 
     const box = $('#preview');
-    const previewers = { video: previewVideo, audio: previewAudio, image: previewImage, pdf: previewPdf, code: previewText };
+    const previewers = { audio: previewAudio, image: previewImage, pdf: previewPdf, code: previewText };
     if (gd) box.innerHTML = emptyState(gd.icon, 'Export to download', `${gd.name}s can't be previewed here. Choose a format above.`);
-    else if (previewers[kind] && !(UI.disable_player && media)) {
+    else if (previewers[kind] && !(UI.disable_player && kind === 'audio')) {
       Promise.resolve(previewers[kind](box, file, url, mySeq)).catch(err => { if (mySeq === seq) box.innerHTML = errorState(err); });
     }
     else box.innerHTML = emptyState(kind === 'file' ? 'file' : kind, 'No preview available', noDownload ? '' : 'Download the file to open it.');
@@ -912,42 +1055,39 @@ ${head}
       localStorage.setItem(POS_KEY, JSON.stringify(all));
     } catch (_) { /* storage full or blocked */ }
   }
-  function rememberPosition(video, key) {
+  const posKey = () => location.pathname + (route.fallback ? '?id=' + route.id : '');
+  function rememberPosition(video) {
     if (PLAYER.remember_position === false) return;
-    const own = video.localName === 'movi-player'; // drops an early seek, but starts at "startat" by itself
-    if (own && savedPos(key)) video.setAttribute('startat', savedPos(key));
+    const key = posKey();
     let last = 0;
     const resume = () => { const t = savedPos(key); if (t && t < video.duration - 10) video.currentTime = t; };
-    if (own) { /* set above */ } else if (video.readyState >= 1) resume(); else video.addEventListener('loadedmetadata', resume, { once: true });
-    video.addEventListener('timeupdate', () => { if (!video.paused && Date.now() - last > 4000) { last = Date.now(); savePos(key, video.currentTime, video.duration); } });
-    video.addEventListener('ended', () => savePos(key, 0, 0));
+    if (video.localName === 'movi-player') { /* starts at "startat" by itself */ } else if (video.readyState >= 1) resume(); else video.addEventListener('loadedmetadata', resume, { once: true });
+    video.addEventListener('timeupdate', () => { if (!video.paused && Date.now() - last > 4000) { last = Date.now(); savePos(posKey(), video.currentTime, video.duration); } });
+    video.addEventListener('ended', () => savePos(posKey(), 0, 0));
   }
 
   async function previewVideo(box, file, url, mySeq) {
-    const poster = UI.poster || '';
+    const poster = UI.poster || thumbUrl(file, true);
     const isHls = /\.m3u8$/i.test(file.name);
     // ArtPlayer steps in where Movi can't play: playlists (Movi recognises them by their URL, which
     // signed links hide) and browsers without WebCodecs.
     let p = PLAYER.player || 'movi';
     if (p === 'movi' && (isHls || !window.VideoDecoder)) p = 'artplayer';
     const type = file.mimeType && file.mimeType.startsWith('video/') && !/matroska|x-msvideo|x-ms-wmv/.test(file.mimeType) ? file.mimeType : 'video/mp4';
-    const posKey = location.pathname;
     const loadHls = () => loadScript('https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js');
-    box.classList.add('media');
     box.innerHTML = '<div class="spinner"></div>';
-    const hint = /mkv|avi|wmv|flv|rmvb?|asf/i.test(extOf(file)) ? '<p class="muted hint">' + icon('alert', 'sm') + 'Browsers can\'t play every ' + esc(extOf(file).toUpperCase()) + ' file. If it doesn\'t play, use “Open in”.</p>' : '';
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#2e90d1';
+    const start = v => { const r = v.play(); if (r && r.catch) r.catch(() => { /* the browser wants a click first */ }); };
     const subs = await withTimeout(findSubtitles(file), 4000, []);
     if (mySeq !== seq) return;
-    const subsBar = list => list.length ? '<div class="subs-bar">' + icon('file', 'sm') + '<span class="muted">Subtitles:</span>' + list.map(s => '<span class="chip">' + esc(s.name) + '</span>').join('') + '</div>' : '';
     const trackTags = (list, on = 0) => list.map((s, i) => '<track kind="subtitles" label="' + esc(s.name) + '" srclang="' + esc(s.lang || 'und') + '" src="' + esc(s.vtt) + '"' + (i === on ? ' default' : '') + '>').join('');
     const videoTag = (id, tracks) => '<video id="' + id + '" class="video" playsinline controls preload="metadata"' + (poster ? ' poster="' + esc(poster) + '"' : '') + '><source src="' + esc(url) + '" type="' + (isHls ? 'application/x-mpegURL' : esc(type)) + '">' + trackTags(tracks) + '</video>';
 
     if (p === 'artplayer') {
-      box.innerHTML = '<div id="art" class="art-box"></div>' + subsBar(subs) + hint;
-      const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3b82f6';
+      box.innerHTML = '<div id="art" class="art-box"></div>';
       try {
         await Promise.all([loadScript('https://cdn.jsdelivr.net/npm/artplayer@' + (PLAYER.artplayer_version || '5.4.0') + '/dist/artplayer.js'), isHls ? loadHls() : null]);
-      } catch (_) { box.innerHTML = videoTag('video', []) + hint; return; }
+      } catch (_) { box.innerHTML = videoTag('video', []); return; }
       if (mySeq !== seq) return;
       const fileInput = Object.assign(document.createElement('input'), { type: 'file', accept: '.srt,.vtt,.ass,.ssa', hidden: true });
       box.appendChild(fileInput);
@@ -974,7 +1114,7 @@ ${head}
         container: '#art', url, poster, title: file.name, theme: accent, volume: 0.8,
         type: isHls ? 'm3u8' : '', lang: (navigator.language || 'en').toLowerCase(),
         setting: true, settings, playbackRate: true, aspectRatio: true, flip: true, subtitleOffset: true,
-        pip: true, screenshot: true, fullscreen: true, fullscreenWeb: true, miniProgressBar: true, mutex: true,
+        pip: true, screenshot: true, fullscreen: true, fullscreenWeb: false, miniProgressBar: true, mutex: true,
         hotkey: true, fastForward: true, lock: true, gesture: true, autoOrientation: true, playsInline: true, airplay: true,
         backdrop: true, autoSize: false, autoMini: false,
         moreVideoAttr: { preload: 'metadata' },
@@ -998,7 +1138,7 @@ ${head}
         art.notice.show = 'Subtitle: ' + f.name;
         fileInput.value = '';
       });
-      art.on('ready', () => rememberPosition(art.video, posKey));
+      art.on('ready', () => { rememberPosition(art.video); start(art); });
       onLeave(() => art.destroy(false));
       return;
     }
@@ -1009,50 +1149,95 @@ ${head}
       // Reads the file itself (FFmpeg in WebAssembly), so its menus list the audio and subtitle
       // tracks inside MKV/MP4 files, which browsers hide from ordinary players.
       const cdn = 'https://cdn.jsdelivr.net/npm/movi-player@' + (PLAYER.movi_version || '0.4.1') + '/dist/';
-      try { await loadScript(cdn + 'element.slim.global.js'); } catch (_) { box.innerHTML = videoTag('video', tracks) + subsBar(subs) + hint; return; }
+      try { await loadScript(cdn + 'element.slim.global.js'); } catch (_) { box.innerHTML = videoTag('video', tracks); return; }
       if (mySeq !== seq) return;
+      $('.theater-top')?.remove(); // Movi has its own title and back button, which hide with its controls
       const el = document.createElement('movi-player');
       const attrs = {
-        class: 'art-box', controls: '', playsinline: '', preload: 'metadata', poster, title: file.name, wasmurl: cdn + 'movi.wasm', fallback: 'native',
-        theme: 'dark', themecolor: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(), subtitlepicker: '',
+        class: 'art-box', controls: '', playsinline: '', preload: 'auto', wasmurl: cdn + 'movi.wasm', fallback: 'native',
+        autoplay: '', showtitle: '', titlemode: 'both back', theme: 'dark', themecolor: accent, subtitlepicker: '', thumb: '',
         persist: 'volume muted speed audiolang subtitlelang', persistkey: 'gdi',
       };
-      for (const [k, val] of Object.entries(attrs)) if (val || k === 'controls' || k === 'playsinline' || k === 'subtitlepicker') el.setAttribute(k, val);
+      for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, val);
       // Start with a subtitle file only when it is in the visitor's language or names none; the menu has the rest.
       const mine = (navigator.language || 'en').slice(0, 2).toLowerCase();
-      el.innerHTML = trackTags(tracks, tracks.findIndex(s => !s.lang || s.lang.startsWith(mine)));
-      rememberPosition(el, posKey);
-      el.setAttribute('src', url);
+      const load = (f, list, next) => {
+        const info = filmInfo(f.name);
+        const art = UI.poster || thumbUrl(f, true);
+        const at = PLAYER.remember_position === false ? 0 : savedPos(posKey());
+        el.setAttribute('title', [info.title, info.episode, info.sub].filter(Boolean).join(' · '));
+        if (art) el.setAttribute('poster', art); else el.removeAttribute('poster');
+        if (at) el.setAttribute('startat', at); else el.removeAttribute('startat');
+        const own = list.findIndex(s => !s.lang || s.lang.startsWith(mine));
+        if (!next) {
+          el.innerHTML = trackTags(list, own);
+          el.src = absLink(f.link);
+          return;
+        }
+        // Once running, Movi reads new subtitle files only from here, not from <track> tags.
+        el.innerHTML = '';
+        el.source({ video: { src: absLink(f.link) }, subtitles: list.map(s => ({ src: s.vtt, lang: s.lang || 'und', label: s.name, format: 'vtt' })) });
+        if (own >= 0) el.addEventListener('loadeddata', () => el.selectSubtitleLang(list[own].lang || 'und'), { once: true });
+      };
+      load(file, tracks);
+      rememberPosition(el);
       box.replaceChildren(el);
+      el.addEventListener('back', e => { e.preventDefault(); leaveTheater(); });
       onLeave(() => { el.pause(); el.remove(); });
+      // Previous and Next walk the videos in this folder without leaving fullscreen. Episodes follow on by themselves.
+      const all = (await siblings('video').catch(() => [])).filter(f => extOf(f) !== 'm3u8');
+      const at = all.findIndex(f => f.name === file.name);
+      if (mySeq !== seq || at < 0 || all.length < 2) return;
+      if (filmInfo(file.name).episode) el.setAttribute('autoadvance', '5');
+      el.playlist = all.map(f => ({ title: filmInfo(f.name).title, poster: thumbUrl(f) || undefined }));
+      el.playlistIndex = at;
+      el.addEventListener('itemchange', async e => {
+        e.preventDefault();
+        const f = all[e.detail.index];
+        if (!f || f.name === safeDecode(location.pathname.split('/').pop())) return;
+        if (PLAYER.remember_position !== false && !el.ended) savePos(posKey(), el.currentTime, el.duration);
+        el.pause();
+        history.replaceState(history.state, '', f.href + '&play=1');
+        route = parseRoute();
+        lastFile = { key: location.pathname, file: f, t: Date.now() };
+        setTitle(f.name);
+        const more = await withTimeout(findSubtitles(f).then(vttTracks), 5000, []);
+        if (mySeq !== seq || lastFile.file !== f) return;
+        load(f, more, true);
+        el.playlistIndex = e.detail.index; // a new source drops the place in the list
+        start(el); // clears the pause above, which would otherwise hold this one back too
+      });
     } else if (p === 'videojs') {
-      box.innerHTML = '<video id="vjs" class="video-js vjs-big-play-centered" controls preload="metadata"' + (poster ? ' poster="' + esc(poster) + '"' : '') + '><source src="' + esc(url) + '" type="' + (isHls ? 'application/x-mpegURL' : esc(type)) + '">' + trackTags(tracks) + '</video>' + subsBar(subs) + hint;
+      box.innerHTML = '<video id="vjs" class="video-js vjs-big-play-centered" controls preload="metadata"' + (poster ? ' poster="' + esc(poster) + '"' : '') + '><source src="' + esc(url) + '" type="' + (isHls ? 'application/x-mpegURL' : esc(type)) + '">' + trackTags(tracks) + '</video>';
       loadCss('https://vjs.zencdn.net/' + PLAYER.videojs_version + '/video-js.css');
       loadScript('https://vjs.zencdn.net/' + PLAYER.videojs_version + '/video.min.js').then(() => {
         const v = window.videojs('vjs', { playbackRates: [0.5, 0.75, 1, 1.25, 1.5, 2], controlBar: { pictureInPictureToggle: true } });
         onLeave(() => v.dispose());
-        v.ready(() => rememberPosition(v.tech(true).el(), posKey));
+        v.ready(() => { const el = v.tech(true).el(); rememberPosition(el); start(el); });
       });
     } else if (p === 'dplayer') {
-      box.innerHTML = '<div id="dplayer"></div>' + subsBar(subs) + hint;
+      box.innerHTML = '<div id="dplayer"></div>';
       loadCss('https://cdn.jsdelivr.net/npm/dplayer@1.27.1/dist/DPlayer.min.css');
       (isHls ? loadHls() : Promise.resolve()).then(() => loadScript('https://cdn.jsdelivr.net/npm/dplayer@1.27.1/dist/DPlayer.min.js')).then(() => {
-        const dp = new window.DPlayer({ container: $('#dplayer'), screenshot: true, hotkey: true, playbackSpeed: [0.5, 0.75, 1, 1.25, 1.5, 2], theme: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || undefined,
+        const dp = new window.DPlayer({ container: $('#dplayer'), screenshot: true, hotkey: true, playbackSpeed: [0.5, 0.75, 1, 1.25, 1.5, 2], theme: accent,
           video: { url, pic: poster, type: isHls ? 'hls' : 'auto' }, subtitle: tracks[0] ? { url: tracks[0].vtt, type: 'webvtt', fontSize: '24px' } : undefined });
         onLeave(() => dp.destroy());
-        rememberPosition(dp.video, posKey);
+        rememberPosition(dp.video);
+        start(dp);
       });
     } else if (p === 'jwplayer') {
-      box.innerHTML = '<div id="jw"></div>' + subsBar(subs) + hint;
+      box.innerHTML = '<div id="jw"></div>';
       loadScript('https://ssl.p.jwpcdn.com/player/v/' + PLAYER.jwplayer_version + '/jwplayer.js')
-        .then(() => window.jwplayer('jw').setup({ file: url, type: isHls ? 'hls' : 'mp4', image: poster, width: '100%', aspectratio: '16:9', title: file.name, playbackRateControls: true,
+        .then(() => window.jwplayer('jw').setup({ file: url, type: isHls ? 'hls' : 'mp4', image: poster, width: '100%', height: '100%', autostart: true, title: file.name, playbackRateControls: true,
           tracks: subs.filter(s => s.type !== 'ass').map((s, i) => ({ file: s.url, label: s.name, kind: 'captions', default: i === 0 })) }));
     } else if (p === 'native') {
-      box.innerHTML = videoTag('video', tracks) + subsBar(subs) + hint;
-      rememberPosition($('#video'), posKey);
+      box.innerHTML = videoTag('video', tracks);
+      rememberPosition($('#video'));
+      start($('#video'));
     } else {
-      box.innerHTML = videoTag('plyr', tracks) + subsBar(subs) + hint;
-      rememberPosition($('#plyr'), posKey);
+      box.innerHTML = videoTag('plyr', tracks);
+      rememberPosition($('#plyr'));
+      start($('#plyr'));
       loadCss('https://cdn.plyr.io/' + PLAYER.plyr_io_version + '/plyr.css');
       loadScript('https://cdn.plyr.io/' + PLAYER.plyr_io_version + '/plyr.polyfilled.js')
         .then(() => { if (mySeq === seq) onLeave((pl => () => pl.destroy())(new window.Plyr('#plyr', {

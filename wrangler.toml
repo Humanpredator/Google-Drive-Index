@@ -12,6 +12,8 @@ watch_dir = ["src", "generator"]
 [dev]
 port = 8787
 
+# KV and D1 bindings must be listed here: a deploy removes any that exist only in the dashboard.
+
 # KV namespace — only needed for login_database = "KV", single_session or ip_changed_action.
 # Create your own with `npx wrangler kv namespace create ENV` and paste the ids here.
 # [[kv_namespaces]]

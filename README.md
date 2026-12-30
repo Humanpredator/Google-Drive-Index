@@ -9,8 +9,9 @@ A fast, serverless Google Drive directory listing that runs on **Cloudflare Work
 - My Drive, folders and Shared Drives, with several drives on one site
 - List and grid views, image thumbnails, sorting, instant filtering, infinite scroll
 - Search one drive or all drives
+- Every video has its own page with a poster, title, episode and quality read from the file name, and the other videos in the folder. Play opens a full-window player with previous and next, and episodes follow on by themselves.
 - Video with **Movi** (default): switches between the audio languages and subtitles stored inside MKV and MP4 files, remembers each visitor's language, and plays many MKV files other players can't. It downloads about 3 MB the first time. `.m3u8` playlists and browsers too old for Movi use ArtPlayer.
-- Or **ArtPlayer**: subtitle switcher, subtitle size and offset, playback speed, aspect ratio, flip, picture-in-picture, screenshot, web fullscreen, hotkeys, and mobile gestures and lock. Plyr, Video.js, DPlayer, JW Player and the browser's own player are also available.
+- Or **ArtPlayer**: subtitle switcher, subtitle size and offset, playback speed, aspect ratio, flip, picture-in-picture, screenshot, hotkeys, and mobile gestures and lock. Plyr, Video.js, DPlayer, JW Player and the browser's own player are also available.
 - **Multiple subtitles:** `.srt`, `.vtt` and `.ass` files named like the video (`Movie.en.srt`, `Movie.French.srt`) are found automatically and listed by language. Visitors can also load a subtitle file from their own device.
 - Videos resume where the visitor stopped
 - Previews: audio with a folder playlist, image gallery with ←/→, PDF, text and code, and Markdown
@@ -133,6 +134,11 @@ For sites deployed from Git or from your computer. Set them in the Cloudflare da
 | `GDI_ENV` | No | `production` | `development` shows visitors the real error message instead of a general one |
 
 Use the **Secret** type for `CLIENT_SECRET`, `REFRESH_TOKEN`, `ADMIN_PASSWORD` and the two keys.
+
+Deploying again keeps these values. `wrangler.toml` contains none of them, and `keep_vars = true` in it tells Cloudflare to leave your variables and secrets alone. Two things do change on a deploy:
+
+- **KV and D1 bindings** added only in the dashboard are removed. Add them to `wrangler.toml` too (examples are in the file).
+- **A local `.dev.vars` file**, if you have one, is uploaded by `npm run deploy` and replaces the values on Cloudflare.
 
 Everything else, such as the theme, video player and more users, is set in the code (below) or on the generator page. Code from the generator already contains your values, so change those by generating it again.
 
