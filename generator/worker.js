@@ -47,7 +47,9 @@ const OPTIONS = [
   // Look & behaviour
   { k: 'theme', t: 'ui', s: 'ui', type: 'select', d: 'auto', label: 'Theme', options: [['auto', 'Auto (follow device)'], ['dark', 'Dark'], ['light', 'Light']] },
   { k: 'accent_color', t: 'ui', s: 'ui', type: 'color', d: '#2e90d1', label: 'Accent colour' },
-  { k: 'default_view', t: 'ui', s: 'ui', type: 'select', d: 'list', label: 'Default view', options: [['list', 'List'], ['grid', 'Grid']] },
+  { k: 'default_view', t: 'ui', s: 'ui', type: 'select', d: 'list', label: 'Default view', options: [['list', 'List'], ['grid', 'Grid']], help: 'Folders of films and series open as posters or episodes when film details are on.' },
+  { k: 'movie_info', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Film and series details', help: 'Posters, IMDb ratings, plots, cast and trailers, found by file name. Sends the titles to Cinemeta, a free film catalogue. No key needed.' },
+  { k: 'home_rows', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Continue watching, My list and Recently added' },
   { k: 'display_size', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show file sizes' },
   { k: 'display_time', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show modified dates' },
   { k: 'display_download', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Download buttons in lists' },

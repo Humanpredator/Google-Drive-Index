@@ -7,14 +7,19 @@ A fast, serverless Google Drive directory listing that runs on **Cloudflare Work
 ## Features
 
 - My Drive, folders and Shared Drives, with several drives on one site
-- List and grid views, image thumbnails, sorting, instant filtering, infinite scroll
+- List, grid and poster views, thumbnails, sorting, instant filtering, infinite scroll
+- **Film and series pages:** posters, artwork, IMDb rating, plot, cast, trailer and episode titles, found from the file names. No API key needed. See [Film details](#film-details).
+- **Home rows:** Continue watching, My list and Recently added
+- **Quality menu** when a folder holds the same film in several sizes. See [Video quality](#video-quality).
 - Search one drive or all drives
-- Every video has its own page with a poster, title, episode and quality read from the file name, and the other videos in the folder. Play opens a full-window player with previous and next, and episodes follow on by themselves.
+- Full-window player: episode list, Up next, skip intro (when the file's chapters mark one), sleep timer, and film details while paused
+- Smooth seeking in every player: arrow keys or J and L jump 10 seconds, 0 to 9 jump to tenths of the video, and a double tap works on phones. New positions are read out by screen readers. Preview pictures show on the seek bar in Movi.
 - Video with **Movi** (default): switches between the audio languages and subtitles stored inside MKV and MP4 files, remembers each visitor's language, and plays many MKV files other players can't. It downloads about 3 MB the first time. `.m3u8` playlists and browsers too old for Movi use ArtPlayer.
 - Or **ArtPlayer**: subtitle switcher, subtitle size and offset, playback speed, aspect ratio, flip, picture-in-picture, screenshot, hotkeys, and mobile gestures and lock. Plyr, Video.js, DPlayer, JW Player and the browser's own player are also available.
 - **Multiple subtitles:** `.srt`, `.vtt` and `.ass` files named like the video (`Movie.en.srt`, `Movie.French.srt`) are found automatically and listed by language. Visitors can also load a subtitle file from their own device.
 - Videos resume where the visitor stopped
-- Previews: audio with a folder playlist, image gallery with ←/→, PDF, text and code, and Markdown
+- Music player with a folder playlist, 10-second jumps, speed and media keys
+- Previews: image gallery with ←/→, PDF, text and code, and Markdown
 - Google Docs, Sheets, Slides and Drawings export (PDF, DOCX, XLSX, CSV and others)
 - `HEAD.md` and `README.md` rendered above and below folder listings
 - Light, dark and automatic themes with a configurable accent colour; works on mobile
@@ -84,7 +89,7 @@ To update later, pull the new code and run `npm run deploy`. It keeps your setti
 
 The Worker's name is set in [`wrangler.toml`](wrangler.toml).
 
-**Which build is running?** The generator page, the first line of the generated code and your site's footer all show the version and a build number, such as `v3.1.0 (1a2b3c4)`. Matching numbers mean the same code. Settings don't affect the number.
+**Which build is running?** The generator page, the first line of the generated code and your site's footer all show the version and a build number, such as `v3.2.0 (1a2b3c4)`. Matching numbers mean the same code. Settings don't affect the number.
 
 ## Local development
 
@@ -131,6 +136,7 @@ For sites deployed from Git or from your computer. Set them in the Cloudflare da
 | `ADMIN_PASSWORD` | With login | | Password for `admin` |
 | `CRYPTO_BASE_KEY` | No | Created for you | Encrypts links and sessions, 64 hex characters. Changing it signs everyone out and ends existing download links |
 | `HMAC_BASE_KEY` | No | Created for you | Signs links and sessions, 64 hex characters. Same effect when changed |
+| `MOVIE_INFO` | No | `true` | `false` turns off [film details](#film-details), so no titles are sent to the film catalogue |
 | `GDI_ENV` | No | `production` | `development` shows visitors the real error message instead of a general one |
 
 Use the **Secret** type for `CLIENT_SECRET`, `REFRESH_TOKEN`, `ADMIN_PASSWORD` and the two keys.
@@ -150,9 +156,33 @@ Everything is in the config block at the top of `src/worker.js` (or `dist/worker
 - `authConfig.enable_login`, `users_list`, `login_database`, `login_days`: sign-in.
 - `authConfig.file_link_expiry`, `enable_ip_lock`, `disable_anonymous_download`: download links.
 - `crypto_base_key` / `hmac_base_key`: 64 hex characters each (`npm run keys`). If left empty they are derived from your credentials.
-- `uiConfig.theme` (`auto`/`dark`/`light`), `accent_color`, `default_view` (`list`/`grid`), `display_size`, `display_time`, `render_readme_md`, `show_quota`, `debug_mode` and the other UI switches.
+- `uiConfig.theme` (`auto`/`dark`/`light`), `accent_color`, `default_view` (`list`/`grid`), `display_size`, `display_time`, `render_readme_md`, `show_quota`, `debug_mode` and the other UI switches. `movie_info` turns film details on or off, and `home_rows` the rows on the home page.
 - `player_config.player`: `movi` (default), `artplayer`, `plyr`, `videojs`, `dplayer`, `jwplayer` or `native`. `subtitles` turns folder subtitle detection on or off, and `remember_position` turns resume on or off.
 - `domains_for_dl` with `uiConfig.second_domain_for_dl`: serve downloads from other Worker domains. Deploy the same code on each one. The main site still serves thumbnails and small previews (text, README.md and subtitles, up to 2 MB).
+
+### Film details
+
+The Worker reads the title, year, season and episode from the file or folder name and looks them up in [Cinemeta](https://v3-cinemeta.strem.io), a free catalogue that uses IMDb IDs. IMDb itself has no free public API.
+
+- **Good names give good matches:** `Inception (2010).mkv`, `Breaking.Bad.S01E02.mkv`, or folders like `Breaking Bad/Season 1`.
+- **Wrong or no match?** Open the video's **⋯** menu and choose **Wrong title?** or **Find film details**. That fixes it in your browser. To fix it for everyone, put the IMDb ID in the name: `Parasite {tt6751668}.mkv`.
+- **What is sent:** your Worker sends the title, year or IMDb ID to Cinemeta. Visitors' browsers load the pictures from `metahub.space` and trailers from YouTube, and trailers only when opened. Set `MOVIE_INFO` or `movie_info` to `false` to turn all of this off.
+
+### Video quality
+
+Google Drive doesn't give other apps the smaller copies it makes for its own player, and a Worker can't convert video. So the quality menu lists the versions **you** have: put them in the same folder with the quality in the name.
+
+```text
+Inception.2010.1080p.mkv
+Inception.2010.720p.mkv
+Inception.2010.480p.mkv
+```
+
+They show as one film. Switching keeps your place, and the choice is remembered. In Movi, **Auto** picks one to suit the connection. To make a smaller version with [FFmpeg](https://ffmpeg.org), keeping every audio track:
+
+```sh
+ffmpeg -i Inception.2010.1080p.mkv -map 0 -vf scale=-2:720 -c:v libx264 -crf 22 -preset medium -c:a copy -c:s copy Inception.2010.720p.mkv
+```
 
 ### Users in D1 or KV
 

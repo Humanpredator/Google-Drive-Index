@@ -98,7 +98,7 @@ const uiConfig = {
   "logo_width": "",
   "logo_link_name": "", // logo image URL or text; empty uses siteName
   "favicon": "", // favicon URL; empty uses the built-in icon
-  "default_view": "list", // "list" | "grid"
+  "default_view": "list", // "list" | "grid"; folders of films and series open as posters
   "fixed_header": true, // keep the top bar visible while scrolling
   "fixed_footer": false,
   "hide_footer": false,
@@ -122,6 +122,8 @@ const uiConfig = {
   "downloaddomain": domain_for_dl, // do not edit
   "show_logout_button": true, // only shown when login is enabled
   "show_quota": false, // show the Drive storage bar
+  "movie_info": envBool('MOVIE_INFO', true), // look up posters, IMDb ratings, cast and plots for films and series (sends their titles to Cinemeta, a free service)
+  "home_rows": true, // show "Continue watching" and "Recently added" at the top of each drive
 };
 
 const player_config = {
@@ -150,10 +152,10 @@ const BATCH_API = 'https://www.googleapis.com/batch/drive/v3';
 const LOCK_TTL = 60 * 1000; // how long a folder's .password check is remembered
 const NODE_TTL = 5 * 60 * 1000; // how long a folder's place in the tree is remembered
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const LIST_FIELDS = 'nextPageToken, files(id, name, mimeType, size, modifiedTime, driveId, fileExtension, hasThumbnail)';
+const LIST_FIELDS = 'nextPageToken, files(id, name, mimeType, size, modifiedTime, driveId, fileExtension, hasThumbnail, videoMediaMetadata(width, height, durationMillis))';
 const SEARCH_FIELDS = LIST_FIELDS.replace('driveId', 'driveId, parents');
 const NODE_FIELDS = 'id, name, mimeType, driveId, parents';
-const ITEM_FIELDS = 'id, name, mimeType, size, modifiedTime, createdTime, driveId, fileExtension, parents, hasThumbnail';
+const ITEM_FIELDS = 'id, name, mimeType, size, modifiedTime, createdTime, driveId, fileExtension, parents, hasThumbnail, videoMediaMetadata(width, height, durationMillis)';
 const HIDDEN_MIME = ['application/vnd.google-apps.shortcut', 'application/vnd.google-apps.form', 'application/vnd.google-apps.site'];
 const PASSWORD_FILE = '.password';
 const isPasswordFile = f => String(f?.name).trim().toLowerCase() === PASSWORD_FILE;
@@ -268,9 +270,10 @@ function keys() {
   return _keys;
 }
 
-async function seal(text) {
+// `stable` gives the same token for the same text, so a file keeps one URL and browsers can cache it.
+async function seal(text, stable) {
   const k = await keys();
-  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const iv = stable ? new Uint8Array(await crypto.subtle.sign('HMAC', k.mac, enc.encode('iv|' + text))).slice(0, 16) : crypto.getRandomValues(new Uint8Array(16));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, k.aes, enc.encode(text)));
   const body = new Uint8Array(16 + ct.length);
   body.set(iv); body.set(ct, 16);
@@ -308,9 +311,12 @@ async function safeEqual(a, b) {
 // Signed download link. The token carries file id, drive, expiry, the site it was issued on and
 // (optionally) the client IP. `visitor` is { ip, host }.
 async function generateLink(file_id, drive_order, visitor) {
-  const payload = { i: file_id, d: drive_order, e: Date.now() + 86400000 * authConfig.file_link_expiry, h: visitor.host };
+  // The expiry moves in steps of up to a day, so a file's link stays the same between visits.
+  const life = 86400000 * authConfig.file_link_expiry;
+  const step = Math.max(1, Math.min(86400000, life / 8));
+  const payload = { i: file_id, d: drive_order, e: Math.ceil((Date.now() + life) / step) * step, h: visitor.host };
   if (authConfig.enable_ip_lock && visitor.ip) payload.p = visitor.ip;
-  return '/download.aspx?t=' + (await seal(JSON.stringify(payload)));
+  return '/download.aspx?t=' + (await seal(JSON.stringify(payload), true));
 }
 
 // ---------------------------------------------------------------------------
@@ -473,7 +479,7 @@ class GoogleDrive {
     if (!parent) return null;
     const r = await this.apiJSON('/files', {
       q: `'${qEsc(parent)}' in parents and name = '${qEsc(name)}' and trashed = false and mimeType != 'application/vnd.google-apps.shortcut'`,
-      fields: 'files(id, name, mimeType, size, createdTime, modifiedTime, driveId, fileExtension, hasThumbnail)',
+      fields: LIST_FIELDS.replace('nextPageToken, ', '').replace('modifiedTime', 'createdTime, modifiedTime'),
       includeItemsFromAllDrives: true, supportsAllDrives: true, pageSize: 1,
     });
     const file = r?.files?.[0] || null;
@@ -589,8 +595,8 @@ class GoogleDrive {
   }
 
   // Keep only the search results a visitor may see, and tag each with the drive it is in.
-  async visible(files) {
-    const places = await this.locate(files, !authConfig.search_all_drives);
+  async visible(files, ownRootOnly = !authConfig.search_all_drives) {
+    const places = await this.locate(files, ownRootOnly);
     const locked = authConfig.enable_password_file_verify ? await this.lockFiles(places.flatMap(p => p?.ids || [])) : new Map();
     return files.map((file, i) => ({ file, place: places[i] })).filter(({ place }) => place && !place.ids.some(id => locked.has(id)));
   }
@@ -611,15 +617,28 @@ class GoogleDrive {
     return { nextPageToken: r?.nextPageToken || null, curPageIndex: page_index, data: { files: r?.files || [] } };
   }
 
+  // The newest videos in this drive, for the "Recently added" row.
+  async recentVideos() {
+    const params = { includeItemsFromAllDrives: true, supportsAllDrives: true, corpora: 'user' };
+    if (this.isSharedDrive) { params.corpora = 'drive'; params.driveId = this.root.id; }
+    const r = await this.apiJSON('/files', { ...params, q: "trashed = false and mimeType contains 'video/'", orderBy: 'createdTime desc', fields: SEARCH_FIELDS, pageSize: 40 });
+    return (await this.visible(r?.files || [], true)).slice(0, 20);
+  }
+
   // Returns [path, driveOrder] for an item inside a configured root, or null.
   async findPathById(id) {
     const item = await this.findItemById(id);
     if (!item || isPasswordFile(item)) return null;
     const [place] = await this.locate([item]);
     if (!place) return null;
-    const path = '/' + place.names.map(encodeURIComponent).join('/');
-    return [place.names.length && item.mimeType === FOLDER_MIME ? path + '/' : path, place.order];
+    return [placePath(place, item), place.order];
   }
+}
+
+// Path of a located item below its root; folders end with a slash.
+function placePath(place, item) {
+  const path = '/' + place.names.map(encodeURIComponent).join('/');
+  return place.names.length && item.mimeType === FOLDER_MIME ? path + '/' : path;
 }
 
 let gds = null;
@@ -634,7 +653,7 @@ function drives() {
 async function publicFile(file, gd, visitor, extra = {}) {
   // eslint-disable-next-line no-unused-vars -- driveId and parents are left out on purpose
   const { id, driveId, parents, ...rest } = file;
-  const out = { ...rest, id: await seal(id + '|' + gd.order), ...extra };
+  const out = { ...rest, id: await seal(id + '|' + gd.order, true), ...extra };
   if (file.mimeType !== FOLDER_MIME) out.link = await generateLink(id, gd.order, visitor);
   return out;
 }
@@ -642,6 +661,98 @@ async function publicFile(file, gd, visitor, extra = {}) {
 async function openId(token) {
   const [id, order] = (await unseal(token)).split('|');
   return { id, order: Number(order) || 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Film and series details (IMDb id and rating, poster, plot, cast, episodes) from Cinemeta,
+// a free catalogue that needs no key. Only a title, year or IMDb id is ever sent to it.
+// ---------------------------------------------------------------------------
+const MOVIE_API = 'https://v3-cinemeta.strem.io';
+
+async function movieFetch(path) {
+  const res = await fetch(MOVIE_API + path, { signal: AbortSignal.timeout(8000), cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 86400, '400-599': 0 } } });
+  if (res.status === 404) return {};
+  if (!res.ok) throw new Error('Movie lookup failed: ' + res.status);
+  return res.json();
+}
+
+const PART_NUMBERS = { one: '1', two: '2', three: '3', four: '4', five: '5', i: '1', ii: '2', iii: '3', iv: '4', v: '5' };
+// "K.G.F: Chapter Two" and "KGF Chapter 2" both become "kgf chapter 2".
+function plainTitle(s) {
+  return String(s || '').normalize('NFKD').replace(/[\u0300-\u036f'’`.]/g, '').toLowerCase().replace(/&/g, ' and ')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim().replace(/^the /, '')
+    .replace(/\b(part|chapter|vol|volume) (\w+)/g, (all, word, n) => word + ' ' + (PART_NUMBERS[n] || n));
+}
+// 0..1: how much two titles have in common, by words or (for spellings like "Se7en") by letter pairs.
+function likeness(a, b) {
+  if (a === b) return 1;
+  const share = (x, y) => { const left = [...y]; const n = x.filter(v => { const i = left.indexOf(v); if (i >= 0) left.splice(i, 1); return i >= 0; }).length; return x.length + y.length ? (2 * n) / (x.length + y.length) : 0; };
+  const pairs = s => Array.from({ length: Math.max(0, s.length - 1) }, (_, i) => s.slice(i, i + 2));
+  return Math.min(0.99, Math.max(share(a.split(' '), b.split(' ')), share(pairs(a), pairs(b))));
+}
+
+async function searchMovies(type, title) {
+  const d = await movieFetch(`/catalog/${type}/top/search=${encodeURIComponent(title)}.json`);
+  return (d.metas || []).filter(m => /^tt\d+$/.test(m.id));
+}
+
+// The search result that is this title, or null. A wrong poster is worse than none, so without a
+// year only the exact title counts.
+function bestMovie(found, title, year, type) {
+  const want = plainTitle(title);
+  let best = null;
+  found.forEach((m, rank) => {
+    const same = likeness(want, plainTitle(m.name));
+    const [, from, to] = String(m.releaseInfo || '').match(/(\d{4})(?:\D+(\d{4})?)?/) || [];
+    let off = 0;
+    if (year) {
+      if (!from) return;
+      off = Math.abs(year - from);
+      if (type === 'series' && year >= from && year <= (to || 9999)) off = 0;
+      if (off > 1 || same < (rank === 0 && off === 0 ? 0.5 : 0.65)) return;
+    } else if (same < 1) return;
+    const score = same * 10 - off * 1.5 - rank * 0.05;
+    if (!best || score > best.score) best = { score, id: m.id };
+  });
+  return best && best.id;
+}
+
+const httpsUrl = u => (typeof u === 'string' && u.startsWith('https://') ? u : undefined);
+function movieDetails(m, type, season) {
+  const names = v => (Array.isArray(v) ? v : v ? String(v).split(/,\s*/) : []).filter(Boolean).slice(0, 12);
+  const out = {
+    id: m.imdb_id || m.id, type, title: m.name, year: String(m.releaseInfo || m.year || ''), rating: Number(m.imdbRating) || undefined,
+    runtime: parseInt(m.runtime, 10) || undefined, genres: names(m.genres || m.genre), plot: m.description || '', cast: names(m.cast),
+    director: names(m.director), writer: names(m.writer), country: m.country || '', awards: m.awards || '',
+    poster: httpsUrl(m.poster), backdrop: httpsUrl(m.background), logo: httpsUrl(m.logo),
+    trailer: /^[\w-]{11}$/.test(m.trailers?.[0]?.source) ? m.trailers[0].source : undefined,
+  };
+  if (type === 'series' && season) {
+    out.season = season;
+    out.episodes = (m.videos || []).filter(v => v.season === season).map(v => ({ n: v.episode || v.number, title: v.name || v.title, plot: v.overview || v.description || '', date: v.released || v.firstAired, image: httpsUrl(v.thumbnail) }));
+  }
+  return out;
+}
+
+async function movieInfo(sp) {
+  const text = k => String(sp.get(k) || '').trim().slice(0, 120);
+  const type = sp.get('type') === 'series' ? 'series' : 'movie';
+  // ?find= lists possible matches, for choosing the right one by hand.
+  if (text('find')) {
+    const lists = await Promise.all([type, type === 'movie' ? 'series' : 'movie'].map(async t => (await searchMovies(t, text('find'))).slice(0, 8).map(m => ({ id: m.id, type: t, title: m.name, year: m.releaseInfo || '', poster: httpsUrl(m.poster) }))));
+    return { results: lists.flat() };
+  }
+  const year = /^(19|20)\d\d$/.test(text('year')) ? Number(text('year')) : 0;
+  const season = Number(sp.get('season')) || 0;
+  let id = /^tt\d{6,9}$/.test(text('id')) ? text('id') : '';
+  const given = !!id;
+  if (!id && text('title')) id = bestMovie(await searchMovies(type, text('title')), text('title'), year, type);
+  if (!id) return { id: null };
+  for (const t of given ? [type, type === 'movie' ? 'series' : 'movie'] : [type]) {
+    const m = (await movieFetch(`/meta/${t}/${id}.json`)).meta;
+    if (m?.name) return movieDetails(m, t, season);
+  }
+  return { id: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -957,8 +1068,22 @@ async function handleRequest(request) {
       const result = await gd.search(body.q, body.page_token, Number(body.page_index) || 0);
       // Drive searches the whole account, so drop anything outside the configured roots or in a locked folder.
       const found = await gd.visible(result.data.files);
-      result.data.files = await Promise.all(found.map(({ file, place }) => publicFile(file, gd, visitor, { rootIdx: place.order })));
+      result.data.files = await Promise.all(found.map(({ file, place }) => publicFile(file, gd, visitor, { rootIdx: place.order, path: `/${place.order}:${placePath(place, file)}` })));
       return json(result);
+    }
+    if (command === 'recent' && method === 'POST') {
+      const found = await gd.recentVideos();
+      return json({ files: await Promise.all(found.map(({ file, place }) => publicFile(file, gd, visitor, { path: `/${place.order}:${placePath(place, file)}` }))) });
+    }
+    if (command === 'movie' && method === 'GET') {
+      if (!uiConfig.movie_info || !fromThisSite(request, url)) return json({ error: { message: 'Not available' } }, 403);
+      try {
+        const info = await movieInfo(url.searchParams);
+        return json(info, 200, { 'Cache-Control': `private, max-age=${info.id || info.results ? 604800 : 21600}` });
+      } catch (err) {
+        console.error(String(err && err.message));
+        return json({ error: { message: 'Movie details are unavailable right now' } }, 502, { 'Cache-Control': 'no-store' });
+      }
     }
     if (command === 'id2path' && method === 'POST') {
       try {

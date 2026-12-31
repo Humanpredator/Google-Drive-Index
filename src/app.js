@@ -102,6 +102,13 @@
     back: '<path d="M19 12H5M12 19l-7-7 7-7"/>',
     restart: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
     pause: '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>',
+    star: '<path d="M11.5 2.3a.55.55 0 0 1 1 0l2.6 5.4 5.9.9a.55.55 0 0 1 .3 1l-4.3 4.2 1 5.9a.55.55 0 0 1-.8.6L12 17.5l-5.2 2.8a.55.55 0 0 1-.8-.6l1-5.9L2.700 9.600a.55.55 0 0 1 .3-1l5.900-.9z"/>',
+    film: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 12h18M3 16h4M17 8h4M17 16h4"/>',
+    bookmark: '<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+    next: '<path d="M5 4l10 8-10 8V4zM19 5v14"/>',
+    prev: '<path d="M19 20 9 12l10-8v16zM5 19V5"/>',
+    volume: '<path d="M11 5 6 9H2v6h4l5 4V5zM15.500 8.500a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
+    posters: '<rect width="7" height="18" x="3" y="3" rx="1.5"/><rect width="7" height="18" x="14" y="3" rx="1.5"/>',
     bug: '<path d="M8 2l1.88 1.88M14.12 3.88 16 2M9 7.13v-1a3 3 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6M12 20v-9M6.53 9C4.6 8.8 3 7.1 3 5M6 13H2M3 21c0-2.1 1.7-3.9 3.8-4M20.97 5c0 2.1-1.6 3.8-3.5 4M22 13h-4M17.2 17c2.1.1 3.8 1.9 3.8 4"/>',
   };
   const icon = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.file}</svg>`;
@@ -201,6 +208,8 @@
     set theme(v) { localStorage.setItem('gdi-theme', v); },
     get view() { return localStorage.getItem('gdi-view') || (UI.default_view === 'grid' ? 'grid' : 'list'); },
     set view(v) { localStorage.setItem('gdi-view', v); },
+    get media() { return localStorage.getItem('gdi-media-view') || 'poster'; }, // folders of films and series have their own choice
+    set media(v) { localStorage.setItem('gdi-media-view', v); },
     get sort() { try { return JSON.parse(localStorage.getItem('gdi-sort')) || { by: 'name', dir: 1 }; } catch (_) { return { by: 'name', dir: 1 }; } },
     set sort(v) { localStorage.setItem('gdi-sort', JSON.stringify(v)); },
   };
@@ -226,11 +235,11 @@
   function parseRoute() {
     const p = location.pathname;
     const sp = new URLSearchParams(location.search);
-    if (p === '/fallback') return { page: sp.has('a') ? 'file' : 'list', fallback: true, id: sp.get('id') || '', drive: 0, play: sp.has('play') };
+    if (p === '/fallback') return { page: sp.has('a') ? 'file' : 'list', fallback: true, id: sp.get('id') || '', drive: 0, play: sp.has('play'), t: +sp.get('t') || 0 };
     let m = p.match(/^\/(\d+):search$/);
     if (m) return { page: 'search', drive: +m[1], q: sp.get('q') || '' };
     m = p.match(/^\/(\d+):(\/.*)$/);
-    if (m) return { page: m[2].endsWith('/') ? 'list' : 'file', drive: +m[1], path: m[2], play: sp.has('play') };
+    if (m) return { page: m[2].endsWith('/') ? 'list' : 'file', drive: +m[1], path: m[2], play: sp.has('play'), t: +sp.get('t') || 0 };
     return { page: 'home', drive: 0 };
   }
 
@@ -239,8 +248,9 @@
 
   function navigate(url, replace = false) {
     if (url === location.pathname + location.search && !replace) return;
-    // Only a video's own page links to its player, so closing the player can go back to that page.
-    history[replace ? 'replaceState' : 'pushState']({ y: 0, film: !replace && /[?&]play=/.test(url) }, '', url);
+    // When a video's own page opens its player, closing the player can go back to that page.
+    const film = !replace && route.page === 'file' && !route.play && /[?&]play=/.test(url);
+    history[replace ? 'replaceState' : 'pushState']({ y: 0, film }, '', url);
     render();
     window.scrollTo(0, 0);
   }
@@ -329,13 +339,13 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
     document.addEventListener('click', e => {
       const trigger = e.target.closest('[data-menu]');
       $$('.menu.open').forEach(m => { if (!trigger || m !== trigger.parentElement) m.classList.remove('open'); });
-      if (trigger) { e.preventDefault(); trigger.parentElement.classList.toggle('open'); }
+      if (trigger) { e.preventDefault(); trigger.setAttribute('aria-expanded', trigger.parentElement.classList.toggle('open')); }
     });
 
     document.addEventListener('keydown', e => {
       const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
       if (e.key === '/' && !typing) { e.preventDefault(); $('#search-input').focus(); }
-      if (e.key === 'Escape') { $$('.menu.open').forEach(m => m.classList.remove('open')); if (typing) document.activeElement.blur(); clearSelection(); }
+      if (e.key === 'Escape' && !e.defaultPrevented) { $$('.menu.open').forEach(m => m.classList.remove('open')); if (typing) document.activeElement.blur(); clearSelection(); }
     });
 
     $('#sel-copy').addEventListener('click', () => {
@@ -344,6 +354,8 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
     });
     $('#sel-clear').addEventListener('click', clearSelection);
 
+    const scrolled = () => document.body.classList.toggle('scrolled', scrollY > 24);
+    addEventListener('scroll', scrolled, { passive: true });
     if (UI.show_quota) loadQuota();
     if (UI.debug_mode) Debug.mount();
   }
@@ -431,6 +443,288 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
   function setTitle(t) { document.title = t ? `${t} · ${G.siteName}` : G.siteName; }
 
   // ---------------------------------------------------------------------------
+  // Films and series: what a file name says
+  // ---------------------------------------------------------------------------
+  // "Show.Name.S01E02.The.Return.1080p.WEB-DL.mkv" -> title, year, season, episode and quality tags.
+  const TAGS = /\b(2160p|1440p|1080p|720p|480p|360p|4K|UHD|HDR10\+?|HDR|Dolby[ .]?Vision|DV|10bit|x26[45]|H\.?26[45]|HEVC|AVC|AV1|Blu-?Ray|BDRip|BRRip|REMUX|WEB[-. ]?DL|WEB[-. ]?Rip|HDTV|HDRip|DVDRip|DDP?\+?[. ]?[257]\.[01]|DTS(?:-HD)?|TrueHD|Atmos|AAC(?:[. ]?[257]\.[01])?|FLAC)(?![a-z0-9])/gi;
+  const EPISODE = /(?:^|[^a-z0-9])(?:S(\d{1,2})[. _-]?E(\d{1,3})(?!\d)|(\d{1,2})x(\d{2,3})(?![\dp]))/i;
+  const SEASON = /(?:^|[^a-z0-9])(?:season[ ._-]*|S)(\d{1,2})(?![a-z0-9])/i;
+  const SEASON_FOLDER = /^(?:season|series|s)[ ._-]*(\d{1,2})\b/i;
+  const IMDB = /[[({]?\s*(?:imdb(?:id)?[-=: ]*)?\b(tt\d{7,9})\b\s*[\])}]?/i;
+  const FILM_DIR = /\b(movies?|films?|cinema)\b/i;
+  const TV_DIR = /\b(tv|series|web ?series|shows?|anime|serials?)\b/i;
+  const NOT_A_TITLE = /^(action|adventure|animation|anime|comedy|crime|documentar(y|ies)|drama|family|fantasy|horror|kids|musicals?|mystery|romance|sci-?fi|thriller|war|western|classics?|new|old|others?|misc|extras?|subs?|subtitles|samples?|trailers?|downloads?|uploads?|tamil|telugu|hindi|malayalam|kannada|english|korean|japanese|dubbed|hollywood|bollywood|kollywood|tollywood|\d+p|4k)$/i;
+  const LANGUAGE_END = /(\S)\s+(tamil|telugu|hindi|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|dual audio|multi audio|multi|dubbed)$/i;
+  const plain = s => s.normalize('NFKD').replace(/[\u0300-\u036f'’.]/g, '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+
+  function filmInfo(name, folder) {
+    let s = folder ? name : name.replace(/\.[a-z0-9]{2,5}$/i, '');
+    const imdb = (s.match(IMDB) || [])[1] || '';
+    if (imdb) s = s.replace(IMDB, ' ').trim();
+    for (let i = 0; i < 2; i++) s = s.replace(/^\s*(?:\[[^\]]*\]|@\S+|www\.\S+)\s*[-–_]*\s*/i, '') || s;
+    const tidy = t => (/\s/.test(t.trim()) ? t.replace(/_/g, ' ') : t.replace(/[._]+/g, ' ')).replace(/\s+/g, ' ').replace(/^[\s.–-]+|[\s.([{–-]+$/g, '');
+    const found = [...s.matchAll(TAGS)];
+    const tags = [...new Map(found.map(m => [m[0].toLowerCase(), m[0].replace(/^(DDP?\+?|AAC)[. ]/i, '$1 ')])).values()].slice(0, 5);
+    let end = found.length ? found[0].index : s.length;
+    const ep = folder ? null : s.match(EPISODE);
+    const part = ep ? null : s.match(SEASON);
+    // A year, but not the start of a date such as 2024-05-17.
+    const years = [...s.slice(0, end).matchAll(/(?<![\dp])(?:19|20)\d{2}(?![\dp]|[-._ ]\d\d[-._ ]\d\d)/g)].filter(m => m.index > 0);
+    const year = years.length ? years[years.length - 1] : null;
+    let sub = '';
+    if (ep) {
+      const after = ep.index + ep[0].length;
+      sub = end > after ? tidy(s.slice(after, end)) : '';
+      end = Math.min(end, ep.index);
+    }
+    if (part && part.index > 0) end = Math.min(end, part.index);
+    if (year) end = Math.min(end, year.index);
+    const own = tidy(s.slice(0, end)).replace(LANGUAGE_END, '$1');
+    const disc = (s.slice(end).match(/\b(?:cd|disc|disk|part|pt)[ ._-]?(\d)\b/i) || [])[1] || '';
+    return {
+      title: own || tidy(s) || name, named: !!own, year: year ? year[0] : '', imdb, tags, sub, disc,
+      season: ep ? +(ep[1] || ep[3]) : part ? +part[1] : 0, ep: ep ? +(ep[2] || ep[4]) : 0, type: ep || part ? 'series' : 'movie',
+    };
+  }
+
+  // The same, using the folders it is in ("Breaking Bad/Season 1/03 And the Bag.mkv"). `film` says whether
+  // this looks like a film or an episode at all; home videos and other files are left alone.
+  const filmMemo = new Map();
+  function filmOf(f, segs = []) {
+    const memo = segs.join('/') + '/' + f.name;
+    if (filmMemo.has(memo)) return filmMemo.get(memo);
+    const folder = f.mimeType === FOLDER;
+    const i = filmInfo(f.name, folder);
+    const near = segs.slice(-2).join(' / ');
+    const seasonDir = ((segs[segs.length - 1] || '').match(SEASON_FOLDER) || [])[1];
+    const upName = segs.slice().reverse().find(n => !SEASON_FOLDER.test(n)) || '';
+    const up = upName ? filmInfo(upName, true) : null;
+    if (!folder && !i.ep && seasonDir) {
+      const n = f.name.match(/^\D{0,12}?(\d{1,3})(?=\D)\s*[-._ ]*(.*?)(\.[a-z0-9]{2,5})$/i);
+      if (n) Object.assign(i, { ep: +n[1], season: +seasonDir, type: 'series', named: false, sub: filmInfo(n[2] + n[3]).title.replace(/^\d+$/, '') });
+    }
+    if (up && up.named && !folder) {
+      const alike = plain(up.title).includes(plain(i.title)) || plain(i.title).includes(plain(up.title));
+      if (i.ep && !i.named) Object.assign(i, { title: up.title, named: true, year: up.year, imdb: i.imdb || up.imdb });
+      else if (alike && (up.year || up.imdb)) Object.assign(i, { title: i.ep ? i.title : up.title, year: i.year || up.year, imdb: i.imdb || up.imdb });
+    }
+    if (folder && i.type === 'movie' && !FILM_DIR.test(near) && TV_DIR.test(near)) i.type = 'series';
+    if (folder && SEASON_FOLDER.test(f.name)) Object.assign(i, { film: false, seasonFolder: true });
+    else if (folder) i.film = !!(i.imdb || i.year || i.season || (TV_DIR.test(near) && !NOT_A_TITLE.test(i.title)));
+    else i.film = !!(i.imdb || i.ep || i.year || i.tags.length || FILM_DIR.test(near) || (f.videoMediaMetadata?.durationMillis || 0) > 36e5);
+    i.label = i.ep ? `S${i.season} E${i.ep}` : '';
+    // Files that are the same film or episode in another quality share this.
+    i.same = i.film && !folder && (i.year || i.ep || i.tags.length) ? [i.type, plain(i.title), i.ep ? '' : i.year, i.season, i.ep, i.disc].join('|') : '';
+    filmMemo.set(memo, i);
+    return i;
+  }
+  const pathSegs = path => path.replace(/^\/\d+:/, '').split('/').slice(1, -1).map(safeDecode); // folders a path goes through
+
+  // 1080p, 720p… from the name, or from the picture size Google Drive reports. Width decides, as films are often cropped.
+  function qualityOf(f) {
+    const tag = (f.name.match(/\b(2160|1440|1080|720|480|360)p\b/i) || [])[1] || (/\b(4K|UHD)\b/i.test(f.name) ? 2160 : 0);
+    const { width: w = 0, height: h = 0 } = f.videoMediaMetadata || {};
+    const height = +tag || (!w ? 0 : (([[3200, 2160], [2200, 1440], [1700, 1080], [1100, 720], [800, 480]].find(([min]) => Math.max(w, h) >= min) || [0, Math.min(w, h)])[1]));
+    return { height, label: height >= 2160 ? '4K' : height ? height + 'p' : '' };
+  }
+  const minutesOf = f => Math.round((f.videoMediaMetadata?.durationMillis || 0) / 60000);
+  const runtime = min => (min >= 60 ? `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ''}` : min ? min + ' min' : '');
+
+  // [{ info, files }]: one entry per film or episode, its files from best to lowest quality.
+  function groupFilms(files, segsOf) {
+    const groups = new Map();
+    files.forEach((f, n) => {
+      const info = filmOf(f, segsOf(f));
+      const key = info.same || 'n' + n;
+      if (groups.has(key)) groups.get(key).files.push(f); else groups.set(key, { info, files: [f] });
+    });
+    for (const g of groups.values()) g.files.sort((a, b) => qualityOf(b).height - qualityOf(a).height || (+b.size || 0) - (+a.size || 0));
+    return [...groups.values()];
+  }
+  // "1080p", with whatever else tells two versions apart.
+  function versionLabels(files) {
+    const base = files.map(f => {
+      const edition = (f.name.match(/\b(extended|director'?s[ .]cut|unrated|theatrical|remastered|imax|3d|remux|hdr)\b/i) || [])[0];
+      return [qualityOf(f).label || extOf(f).toUpperCase(), edition && edition.replace('.', ' ')].filter(Boolean).join(' ');
+    });
+    return base.map((b, i) => (base.indexOf(b) !== base.lastIndexOf(b) ? `${b} · ${formatSize(files[i].size)}` : b));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Films and series: details from the Worker (poster, rating, plot, cast, episodes)
+  // ---------------------------------------------------------------------------
+  const details = new Map(); // question -> { promise, value }
+  const MATCH_KEY = 'gdi-match'; // titles the visitor corrected
+  const matchKey = i => [i.type, plain(i.title), i.year].join('|');
+  function question(i, season) {
+    if (UI.movie_info === false || !i.film) return '';
+    const chosen = store.read(MATCH_KEY)[matchKey(i)];
+    if (chosen === 'none') return '';
+    const q = new URLSearchParams(chosen ? { id: chosen.id, type: chosen.type } : i.imdb ? { id: i.imdb, type: i.type } : { type: i.type, title: i.title, year: i.year });
+    if (i.type === 'series' && season) q.set('season', season);
+    return q.toString();
+  }
+  let asking = 0;
+  const waiting = [];
+  function lookup(i, season = 0) {
+    const q = question(i, season);
+    if (!q) return Promise.resolve(null);
+    if (details.has(q)) return details.get(q).promise;
+    const entry = {};
+    details.set(q, entry);
+    entry.promise = (async () => {
+      if (asking >= 6) await new Promise(r => waiting.push(r));
+      asking++;
+      try {
+        const r = await fetch(`/${route.drive || 0}:movie?${q}`);
+        if (!r.ok) throw new Error(r.status);
+        const d = await r.json();
+        return (entry.value = d.id ? d : null);
+      } catch (_) {
+        details.delete(q); // ask again next time
+        return null;
+      } finally { asking--; waiting.shift()?.(); }
+    })();
+    return entry.promise;
+  }
+  const known = (i, season = 0) => details.get(question(i, season))?.value; // undefined while unknown
+
+  const small = u => (u || '').replace('/background/medium/', '/background/small/');
+  const medium = u => (u || '').replace('/poster/small/', '/poster/medium/');
+  const rating = d => (d?.rating ? `<span class="rating">${icon('star')}${d.rating.toFixed(1)}</span>` : '');
+  const picture = (src, extra = '') => (src ? `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(src)}" alt=""${extra} onerror="this.remove()">` : '');
+
+  // ---- Tiles: a poster, or a wide still. Details are filled in once the tile comes near the screen. ----
+  let tiles = [];
+  function filmTile(o) {
+    const n = o.info?.film ? tiles.push(o) - 1 : -1;
+    const at = o.key ? posOf(o.key) : null;
+    const done = at && at.d ? Math.min(100, (at.t / at.d) * 100) : 0;
+    const seen = !done && o.key && store.read(SEEN)[o.key];
+    return `<a class="tile ${o.wide ? 'wide' : 'poster'}" href="${esc(o.href)}" title="${esc(o.tip || o.title)}"${n >= 0 ? ` data-film="${n}"` : ''}${o.key ? ` data-key="${esc(o.key)}"` : ''}>
+  <span class="tile-media">${icon(o.icon || 'film')}${picture(o.img)}${o.tag ? `<b class="tile-tag">${esc(o.tag)}</b>` : ''}${seen ? `<span class="tile-seen" title="Watched">${icon('check')}</span>` : ''}${o.icon === 'folder' ? '' : `<span class="tile-play">${icon('play')}</span>`}${done ? `<span class="bar"><i style="width:${done.toFixed(1)}%"></i></span>` : ''}</span>
+  <span class="tile-body"><span class="tile-name">${esc(o.title)}</span><span class="tile-meta">${esc(o.meta || '')}</span></span>${o.remove ? `<button class="tile-x" type="button" data-remove="${esc(o.remove)}" title="Remove from this row" aria-label="Remove from this row">${icon('x')}</button>` : ''}</a>`;
+  }
+  function paintTile(el, o, d) {
+    if (!d) return;
+    const still = o.wide && (d.episodes || []).find(e => e.n === o.info.ep)?.image;
+    const src = o.wide ? still || small(d.backdrop) : d.poster;
+    if (src) {
+      const img = new Image();
+      img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer';
+      img.onload = () => { const box = $('.tile-media', el); $('img', box)?.remove(); $('.i', box).after(img); };
+      img.src = src;
+    }
+    if (!o.keepTitle) $('.tile-name', el).textContent = d.title;
+    if (!o.meta) $('.tile-meta', el).innerHTML = [esc(d.year), rating(d)].filter(Boolean).join('');
+  }
+  const near = new IntersectionObserver(entries => entries.forEach(e => {
+    if (!e.isIntersecting) return;
+    near.unobserve(e.target);
+    const o = tiles[e.target.dataset.film];
+    if (o) lookup(o.info, o.season).then(d => { if (e.target.isConnected) paintTile(e.target, o, d); });
+  }), { rootMargin: '400px' });
+  // Arrows only for rows wider than the page.
+  const rowWidth = new ResizeObserver(list => list.forEach(e => e.target.closest('.row-section')?.classList.toggle('fits', e.target.scrollWidth <= e.target.clientWidth + 1)));
+  function fillTiles(root) {
+    $$('.film-row', root).forEach(r => rowWidth.observe(r));
+    $$('[data-film]', root).forEach(el => {
+      const o = tiles[el.dataset.film];
+      const d = known(o.info, o.season);
+      if (d !== undefined) paintTile(el, o, d); else near.observe(el);
+    });
+  }
+  const row = (title, cards, id = '') => (cards.length ? `<section class="row-section"${id ? ` id="${id}"` : ''}><div class="row-head"><h2>${esc(title)}</h2><span class="row-nav"><button class="btn btn-ghost btn-icon btn-sm" data-scroll="-1" aria-label="Scroll left">${icon('left')}</button><button class="btn btn-ghost btn-icon btn-sm" data-scroll="1" aria-label="Scroll right">${icon('right')}</button></span></div><div class="film-row">${cards.join('')}</div></section>` : '');
+  document.addEventListener('click', e => {
+    const x = e.target.closest('[data-remove]');
+    if (x) {
+      e.preventDefault();
+      const [box, key] = x.dataset.remove.split('\n');
+      store.set(box, key);
+      const section = x.closest('.row-section');
+      x.closest('.tile').remove();
+      if (!$('.tile', section)) section.remove();
+      return;
+    }
+    const s = e.target.closest('[data-scroll]');
+    if (s) { const r = $('.film-row', s.closest('.row-section')); r.scrollBy({ left: s.dataset.scroll * r.clientWidth * 0.85, behavior: 'smooth' }); }
+  }, true);
+
+  // The large header of a film, a series or a season.
+  function hero(h) {
+    return `<section class="hero-film${h.backdrop ? ' has-art' : ''}">
+  ${h.backdrop ? `<div class="hero-art">${picture(h.backdrop)}</div>` : ''}
+  ${h.crumbs || ''}
+  <div class="hero-main${h.wide ? ' wide' : ''}">
+    ${h.art}
+    <div class="hero-text">
+      <h1>${esc(h.title)}</h1>
+      ${h.sub ? `<p class="hero-sub">${esc(h.sub)}</p>` : ''}
+      <p class="hero-facts">${h.facts.filter(Boolean).join('')}</p>
+      ${h.genres?.length ? `<p class="hero-genres">${h.genres.map(esc).join(' · ')}</p>` : ''}
+      ${h.plot ? `<p class="hero-plot">${esc(h.plot)}</p>` : ''}
+      ${h.actions || ''}
+    </div>
+  </div>
+</section>`;
+  }
+  const imdbLink = d => (d ? `<a class="imdb" href="https://www.imdb.com/title/${esc(d.id)}/" target="_blank" rel="noopener noreferrer" title="Open on IMDb">${d.rating ? icon('star') + d.rating.toFixed(1) : ''}<b>IMDb</b></a>` : '');
+  const fact = t => (t ? `<span>${esc(t)}</span>` : '');
+
+  function modal(html, cls = '') {
+    const m = document.createElement('dialog');
+    m.className = 'modal ' + cls;
+    m.innerHTML = `<button class="btn btn-ghost btn-icon modal-x" type="button" aria-label="Close">${icon('x')}</button>${html}`;
+    m.addEventListener('click', e => { if (e.target === m || e.target.closest('.modal-x')) m.close(); });
+    m.addEventListener('close', () => m.remove());
+    document.body.appendChild(m);
+    m.showModal();
+    return m;
+  }
+
+  // ---------------------------------------------------------------------------
+  // What this visitor watched, kept in their browser
+  // ---------------------------------------------------------------------------
+  const store = {
+    read(k) { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (_) { return {}; } },
+    set(k, id, value, max = 300) {
+      const all = store.read(k);
+      delete all[id];
+      if (value) all[id] = value;
+      Object.keys(all).slice(0, -max).forEach(x => delete all[x]); // the oldest are first
+      try { localStorage.setItem(k, JSON.stringify(all)); } catch (_) { /* storage full or blocked */ }
+    },
+  };
+  const POS_KEY = 'gdi-pos'; // key -> { t: seconds, d: length, w: when, n, s, i: name, second line and picture for "Continue watching" }
+  const SEEN = 'gdi-seen';
+  const LIST = 'gdi-list';
+  function posOf(key) {
+    const v = store.read(POS_KEY)[key];
+    return typeof v === 'number' ? { t: v, d: 0, w: 0 } : v || null; // older versions kept only the seconds
+  }
+  function savePos(key, t, d, about) { // the first seconds don't count, and leave an episode that is up next where it is
+    if (d && t > d - Math.max(10, d * 0.04)) { // the credits count as finished
+      store.set(POS_KEY, key);
+      store.set(SEEN, key, Date.now(), 1000);
+    } else if (t > 5 || posOf(key)?.t !== 0) store.set(POS_KEY, key, t > 5 && d ? { ...posOf(key), ...about, t: Math.floor(t), d: Math.floor(d), w: Date.now() } : null, 100);
+  }
+  const viewUrl = key => key + (key.includes('?') ? '&' : '?') + 'a=view';
+  const keyOf = href => href.replace(/[?&]a=view.*$/, '');
+  function keyInfo(key) { const p = key.split('?')[0]; return filmOf({ name: safeDecode(p.split('/').pop()) }, pathSegs(p)); }
+
+  // "Continue watching" and "My list" for one drive, or for all when drive is null.
+  function ownRows(drive) {
+    if (UI.home_rows === false) return '';
+    const mine = box => Object.entries(store.read(box)).filter(([k, v]) => typeof v === 'object' && (drive === null || k.startsWith(`/${drive}:`))).sort((a, b) => b[1].w - a[1].w).slice(0, 20);
+    const card = (box, wide) => ([key, v]) => {
+      const info = key.startsWith('/fallback') ? null : keyInfo(key);
+      const left = v.d ? Math.max(1, Math.round((v.d - v.t) / 60)) : 0;
+      return filmTile({ href: viewUrl(key) + (wide ? '&play=1' : ''), key, info, season: wide ? info?.season : 0, wide, img: v.i, title: v.n || info?.title || 'Video', meta: wide ? [v.s || info?.label, left ? runtime(left) + ' left' : 'Up next'].filter(Boolean).join(' · ') : v.s, remove: box + '\n' + key });
+    };
+    return row('Continue watching', UI.disable_player ? [] : mine(POS_KEY).map(card(POS_KEY, true))) + row('My list', mine(LIST).map(card(LIST, false)));
+  }
+
+  // ---------------------------------------------------------------------------
   // Pages
   // ---------------------------------------------------------------------------
   const content = () => $('#content');
@@ -449,15 +743,17 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
     <span class="drive-card-name">${esc(d)}</span>
     ${icon('right', 'chev')}
   </a>`).join('')}
-</div>`;
+</div>${ownRows(null)}`;
+    fillTiles(content());
   }
 
   // ---- Listing (folders, search results, fallback folders) ----
   function listingShell(head) {
-    const view = pref.view;
     const sort = pref.sort;
     return `
 ${head}
+<div id="hero"></div>
+<div id="rows"></div>
 <div id="head-md" class="markdown card" hidden></div>
 <div class="toolbar">
   <div class="filter">${icon('search', 'sm')}<input id="filter" type="search" placeholder="Filter this folder" autocomplete="off"></div>
@@ -470,16 +766,17 @@ ${head}
       </select>
     </label>
     <div class="segmented" role="group" aria-label="View">
-      <button class="btn btn-ghost btn-icon${view === 'list' ? ' active' : ''}" data-view="list" title="List view">${icon('list')}</button>
-      <button class="btn btn-ghost btn-icon${view === 'grid' ? ' active' : ''}" data-view="grid" title="Grid view">${icon('grid')}</button>
+      <button class="btn btn-ghost btn-icon" data-view="poster" title="Posters" hidden>${icon('posters')}</button>
+      <button class="btn btn-ghost btn-icon" data-view="grid" title="Grid view">${icon('grid')}</button>
+      <button class="btn btn-ghost btn-icon" data-view="list" title="List view">${icon('list')}</button>
     </div>
   </div>
 </div>
-<div class="card listing ${view}" id="listing">
-  ${view === 'list' ? `<div class="list-head">
+<div class="listing ${pref.view}" id="listing">
+  <div class="list-head">
     ${UI.allow_selecting_files ? '<input type="checkbox" id="select-all" class="check" aria-label="Select all">' : '<span></span>'}
-    <span>Name</span><span class="col-size">${UI.display_size ? 'Size' : ''}</span><span class="col-date">${UI.display_time ? 'Modified' : ''}</span><span></span>
-  </div>` : ''}
+    ${[['name', 'Name', true, ''], ['size', 'Size', UI.display_size, 'col-size'], ['date', 'Modified', UI.display_time, 'col-date']].map(([by, label, on, cls]) => (on ? `<button type="button" class="${cls}" data-sort="${by}">${label}${icon('down', 'sm')}</button>` : `<span class="${cls}"></span>`)).join('')}<span></span>
+  </div>
   <div id="items">${skeletonRows(8)}</div>
   <div id="sentinel"></div>
 </div>
@@ -491,12 +788,16 @@ ${head}
    * opts.fetchPage(token, index) -> worker response
    * opts.hrefFor(item) -> url for a row (null for click handler)
    * opts.onOpen(item, e) -> optional click handler (search results)
+   * opts.segs(item) -> names of the folders the item is in
    */
   function runListing(opts) {
     const mySeq = seq;
     const state = opts.cached || { items: [], next: null, index: 0, done: false };
     let loading = false;
     let filter = '';
+    let about = null; // what kind of film folder this is, see describe()
+    let mode = pref.view;
+    const segsOf = opts.segs || (() => []);
 
     const itemsEl = $('#items');
     const listingEl = $('#listing');
@@ -516,6 +817,19 @@ ${head}
       return folders.concat(files);
     }
 
+    // Is this a folder of films, a series with season folders, or one season?
+    function describe() {
+      const main = state.items.filter(f => f.mimeType === FOLDER || !/\.(srt|vtt|ass|ssa|sub|idx|nfo|txt|md|jpe?g|png|webp)$/i.test(f.name));
+      if (!main.length) return null;
+      const infos = main.map(f => filmOf(f, segsOf(f)));
+      const segs = segsOf(main[0]);
+      if (infos.filter(i => i.seasonFolder).length >= main.length * 0.6) return segs.length ? { kind: 'show', info: { ...filmOf({ name: segs[segs.length - 1], mimeType: FOLDER }, segs.slice(0, -1)), film: true, type: 'series' }, season: 0 } : null;
+      if (infos.filter(i => i.film).length < main.length * 0.6) return null;
+      const eps = infos.filter(i => i.ep);
+      if (!opts.mixed && eps.length > main.length * 0.7 && new Set(eps.map(i => plain(i.title) + i.season)).size === 1) return { kind: 'season', info: eps[0], season: eps[0].season };
+      return { kind: 'films' };
+    }
+
     function itemHtml(f, idx) {
       const isFolder = f.mimeType === FOLDER;
       const href = opts.hrefFor(f);
@@ -533,10 +847,9 @@ ${head}
       const nameAttrs = href ? `href="${esc(href)}"` : `href="#" data-open="1"`;
       const check = selectable ? `<input type="checkbox" class="check row-check" data-link="${esc(link)}"${checked ? ' checked' : ''} aria-label="Select ${esc(f.name)}">` : '<span class="check-gap"></span>';
 
-      if (pref.view === 'grid') {
-        const kind = kindOf(f);
-        const thumb = f.hasThumbnail && f.link && (kind === 'image' || kind === 'video')
-          ? `<img loading="lazy" decoding="async" src="${esc(localLink(f.link))}&thumb=1" alt="" onerror="this.remove()">` : '';
+      const kind = kindOf(f);
+      const thumb = kind === 'image' || kind === 'video' ? picture(thumbUrl(f)) : '';
+      if (mode !== 'list') {
         return `<div class="item tile${isFolder ? ' folder' : ''}${checked ? ' selected' : ''}" data-idx="${idx}">
   <a class="tile-media t-${kind}" ${nameAttrs}>${iconFor(f)}${thumb}${kind === 'video' && thumb ? `<span class="tile-play">${icon('play')}</span>` : ''}</a>
   <div class="tile-body">
@@ -549,23 +862,86 @@ ${head}
       }
       return `<div class="item row${checked ? ' selected' : ''}" data-idx="${idx}">
   ${check}
-  <a class="row-name" ${nameAttrs} title="${esc(f.name)}">${iconFor(f)}<span>${esc(f.name)}</span></a>
+  <a class="row-name" ${nameAttrs} title="${esc(f.name)}"><i class="row-icon${thumb ? ' pic' : ''}">${iconFor(f)}${thumb}</i><span>${esc(f.name)}</span></a>
   <span class="col-size muted">${esc(size)}</span>
   <span class="col-date muted">${esc(date)}</span>
   <span class="row-acts">${acts}</span>
 </div>`;
     }
 
+    // Posters: folders, then films (or episodes with their stills), then everything else as a list.
+    function postersHtml() {
+      const at = new Map(view.map((f, i) => [f, i]));
+      const isFilm = f => (f.mimeType === FOLDER ? filmOf(f, segsOf(f)).film || filmOf(f, segsOf(f)).seasonFolder : kindOf(f) === 'video');
+      const folders = view.filter(f => f.mimeType === FOLDER && !isFilm(f));
+      const others = view.filter(f => f.mimeType !== FOLDER && !isFilm(f));
+      const filmFolders = view.filter(f => f.mimeType === FOLDER && isFilm(f));
+      let groups = groupFilms(view.filter(f => f.mimeType !== FOLDER && isFilm(f)), segsOf);
+      let main;
+      if (about.kind === 'season') {
+        if (pref.sort.by === 'name') groups = groups.sort((a, b) => pref.sort.dir * (a.info.ep - b.info.ep));
+        main = `<div class="episodes">${groups.map(g => episodeHtml(g, opts.hrefFor(g.files[0]), known(about.info, about.season))).join('')}</div>`;
+      } else {
+        main = '<div class="posters">' + filmFolders.map(f => {
+          const info = filmOf(f, segsOf(f));
+          if (info.seasonFolder) return filmTile({ href: opts.hrefFor(f), title: f.name, keepTitle: true, info: { ...about.info, film: about.kind === 'show' }, icon: 'folder', meta: ' ' });
+          return filmTile({ href: opts.hrefFor(f), title: info.title, keepTitle: !!info.season, info, tip: f.name, icon: 'folder', meta: info.season ? 'Season ' + info.season : '' });
+        }).join('') + groups.map(({ info, files: [f, ...rest] }) => filmTile({
+          href: opts.hrefFor(f) || '#', key: keyOf(opts.hrefFor(f) || ''), info, tip: f.name, img: thumbUrl(f), title: info.film ? info.title : f.name, tag: [qualityOf(f).label, rest.length ? `${rest.length + 1} versions` : ''].filter(Boolean).join(' · '),
+          meta: info.ep ? info.label : '',
+        })).join('') + '</div>';
+      }
+      const list = files => files.map(f => itemHtml(f, at.get(f))).join('');
+      if (folders.length) main = `<div class="folder-grid">${list(folders)}</div>` + main;
+      if (others.length) { mode = 'list'; main += `<h2 class="other-files">Other files</h2>${list(others)}`; mode = 'poster'; }
+      return main;
+    }
+    function drawHero() {
+      const box = $('#hero');
+      if (mode !== 'poster' || !about?.info) { box.innerHTML = ''; return; }
+      const key = question(about.info, about.season);
+      if (box.dataset.for === key && box.innerHTML) return;
+      const paint = d => {
+        if (mySeq !== seq || mode !== 'poster') return;
+        if (!d) { box.innerHTML = ''; return; }
+        box.dataset.for = key;
+        const eps = about.kind === 'season' ? groupFilms(state.items.filter(f => kindOf(f) === 'video'), segsOf).sort((a, b) => a.info.ep - b.info.ep) : [];
+        const seen = store.read(SEEN);
+        const keys = eps.map(g => keyOf(opts.hrefFor(g.files[0])));
+        const on = Math.max(0, keys.findIndex(k => posOf(k)) >= 0 ? keys.findIndex(k => posOf(k)) : keys.findIndex(k => !seen[k]));
+        box.innerHTML = hero({
+          backdrop: d.backdrop, title: d.title, sub: about.kind === 'season' ? 'Season ' + about.season : '',
+          art: `<div class="hero-poster">${icon('film')}${picture(medium(d.poster))}</div>`,
+          facts: [imdbLink(d), fact(d.year), fact(runtime(d.runtime)), fact(eps.length ? plural(eps.length, 'episode') : '')], genres: d.genres, plot: d.plot,
+          actions: `<div class="film-actions">${eps.length && !UI.disable_player ? `<a class="btn btn-primary play" href="${esc(viewUrl(keys[on]) + '&play=1')}">${icon('play')}${posOf(keys[on]) ? 'Resume' : 'Play'} E${eps[on].info.ep}</a>` : ''}${d.trailer ? `<button class="btn" type="button" data-trailer="${esc(d.trailer)}">${icon('film')}Trailer</button>` : ''}</div>`,
+        });
+        if (about.kind === 'season') redraw(); // stills and episode titles
+      };
+      const d = known(about.info, about.season);
+      if (d !== undefined) paint(d); else lookup(about.info, about.season).then(paint);
+    }
+
     let view = [];
     function draw() {
       if (mySeq !== seq) return;
+      about = describe();
+      mode = about ? pref.media : pref.view;
+      if (!['list', 'grid'].concat(about ? 'poster' : []).includes(mode)) mode = about ? 'poster' : 'list';
+      listingEl.className = 'listing ' + mode;
+      $$('[data-view]').forEach(b => { b.classList.toggle('active', b.dataset.view === mode); if (b.dataset.view === 'poster') b.hidden = !about; });
+      $$('[data-sort]').forEach(b => { b.classList.toggle('on', pref.sort.by === b.dataset.sort); b.classList.toggle('up', pref.sort.dir > 0); });
+      redraw();
+      drawHero();
+    }
+    function redraw() {
       view = sorted();
       if (!state.items.length && state.done) {
         itemsEl.innerHTML = opts.emptyHtml || emptyState('folder', 'This folder is empty');
       } else if (!view.length && filter) {
         itemsEl.innerHTML = emptyState('search', 'No matches', `Nothing here matches “${filter}”.`);
       } else {
-        itemsEl.innerHTML = view.map(itemHtml).join('') + (!state.done ? skeletonRows(2) : '');
+        itemsEl.innerHTML = (mode === 'poster' ? postersHtml() : view.map(itemHtml).join('')) + (!state.done ? skeletonRows(2) : '');
+        fillTiles(itemsEl);
       }
       const folders = state.items.filter(f => f.mimeType === FOLDER).length;
       const files = state.items.length - folders;
@@ -619,17 +995,16 @@ ${head}
     const stop = () => { if (mySeq !== seq) io.disconnect(); };
     window.addEventListener('popstate', stop, { once: true });
 
-    $('#filter').addEventListener('input', e => { filter = e.target.value.trim().toLowerCase(); draw(); });
+    $('#filter').addEventListener('input', e => { filter = e.target.value.trim().toLowerCase(); redraw(); });
     $('#sort').addEventListener('change', e => { const [by, dir] = e.target.value.split(':'); pref.sort = { by, dir: +dir }; draw(); });
+    $$('[data-sort]').forEach(b => b.addEventListener('click', () => {
+      const { by, dir } = pref.sort;
+      pref.sort = { by: b.dataset.sort, dir: by === b.dataset.sort ? -dir : by === 'name' ? -1 : 1 };
+      $('#sort').value = `${pref.sort.by}:${pref.sort.dir}`;
+      draw();
+    }));
     $$('[data-view]').forEach(b => b.addEventListener('click', () => {
-      if (pref.view === b.dataset.view) return;
-      pref.view = b.dataset.view;
-      $$('[data-view]').forEach(x => x.classList.toggle('active', x === b));
-      listingEl.classList.toggle('grid', pref.view === 'grid');
-      listingEl.classList.toggle('list', pref.view === 'list');
-      const head = $('.list-head', listingEl);
-      if (head) head.hidden = pref.view === 'grid';
-      else if (pref.view === 'list') { render(); return; }
+      if (about) pref.media = b.dataset.view; else pref.view = b.dataset.view;
       draw();
     }));
 
@@ -712,14 +1087,40 @@ ${head}
     setTitle(segs.length ? safeDecode(segs[segs.length - 1]) : DRIVES[r.drive]);
     content().innerHTML = listingShell(pathCrumbs(r.drive, r.path, false));
     const base = location.pathname;
+    const names = pathSegs(r.path);
+    if (r.path === '/') driveRows(r.drive);
     runListing({
       fetchPage: (token, index) => post(base, { page_token: token, page_index: index, password: savedPassword(base) }),
       hrefFor: f => base + encodeURIComponent(f.name) + (f.mimeType === FOLDER ? '/' : '?a=view'),
+      segs: () => names,
       cacheKey: 'p:' + base,
       cached: fresh('p:' + base),
       onDone: showFolderMarkdown,
       onPassword: lock => askPassword($('#items'), pwKey(`/${r.drive}:${lock || r.path}`)),
     });
+  }
+
+  // Rows above a drive's own folder: what this visitor was watching, their list, and the newest videos.
+  async function driveRows(drive) {
+    if (UI.home_rows === false) return;
+    const mySeq = seq;
+    const box = $('#rows');
+    box.innerHTML = ownRows(drive);
+    fillTiles(box);
+    const key = 'recent:' + drive;
+    let files = fresh(key)?.items;
+    if (!files) {
+      const res = await post(`/${drive}:recent`, {}, 1).catch(() => null);
+      files = res?.files || [];
+      if (res) listCache.set(key, { items: files, done: true, t: Date.now() });
+    }
+    if (mySeq !== seq) return;
+    // One tile for each film, and one for each series however many episodes are new.
+    const shown = new Map();
+    groupFilms(files, f => pathSegs(f.path)).forEach(g => { const k = g.info.ep ? plain(g.info.title) : g; if (!shown.has(k)) shown.set(k, g); });
+    if (shown.size < 3) return;
+    box.insertAdjacentHTML('beforeend', row('Recently added', [...shown.values()].map(({ info, files: [f] }) => filmTile({ href: f.path + '?a=view', key: f.path, info, img: thumbUrl(f), title: info.film ? info.title : f.name.replace(/\.[^.]+$/, ''), tip: f.name, tag: qualityOf(f).label, meta: info.label }))));
+    fillTiles(box);
   }
 
   function fresh(key) {
@@ -748,8 +1149,10 @@ ${head}
     $('#filter').placeholder = 'Filter results';
     runListing({
       fetchPage: (token, index) => post(`/${r.drive}:search`, { q: r.q, page_token: token, page_index: index }),
-      hrefFor: () => null,
+      hrefFor: f => (f.path ? f.path + (f.mimeType === FOLDER ? '' : '?a=view') : null),
       onOpen: openSearchResult,
+      segs: f => pathSegs((f.path || '/').replace(/\/$/, '')),
+      mixed: true,
       emptyHtml: emptyState('search', 'No results', `Nothing matched “${r.q}”. Try fewer or different words.`),
     });
   }
@@ -769,27 +1172,6 @@ ${head}
   }
 
   // ---- File page ----
-  // "Show.Name.S01E02.The.Return.1080p.WEB-DL.mkv" -> title, year, episode and quality tags.
-  const TAGS = /\b(2160p|1440p|1080p|720p|480p|4K|UHD|HDR10\+?|HDR|Dolby[ .]?Vision|DV|10bit|x26[45]|H\.?26[45]|HEVC|AVC|AV1|Blu-?Ray|BDRip|BRRip|REMUX|WEB[-. ]?DL|WEB[-. ]?Rip|HDTV|HDRip|DVDRip|DDP?\+?[. ]?[257]\.[01]|DTS(?:-HD)?|TrueHD|Atmos|AAC(?:[. ]?[257]\.[01])?|FLAC)(?![a-z0-9])/gi;
-  function filmInfo(name) {
-    let s = name.replace(/\.[a-z0-9]{2,5}$/i, '');
-    for (let i = 0; i < 2; i++) s = s.replace(/^\s*(?:\[[^\]]*\]|@\S+|www\.\S+)\s*[-–_]*\s*/i, '') || s;
-    const tidy = t => (/\s/.test(t.trim()) ? t.replace(/_/g, ' ') : t.replace(/[._]+/g, ' ')).replace(/\s+/g, ' ').replace(/^[\s.–-]+|[\s.([{–-]+$/g, '');
-    const found = [...s.matchAll(TAGS)];
-    const tags = [...new Map(found.map(m => [m[0].toLowerCase(), m[0].replace(/^(DDP?\+?|AAC)[. ]/i, '$1 ')])).values()].slice(0, 5);
-    let end = found.length ? found[0].index : s.length;
-    const ep = s.match(/(?:^|[^a-z0-9])S(\d{1,2})[. _]?E(\d{1,3})(?!\d)/i);
-    const years = [...s.slice(0, end).matchAll(/(?<![\dp])(?:19|20)\d{2}(?![\dp])/g)].filter(m => m.index > 0);
-    const year = years.length ? years[years.length - 1] : null;
-    let sub = '';
-    if (ep) {
-      const after = ep.index + ep[0].length;
-      sub = end > after ? tidy(s.slice(after, end)) : '';
-      end = Math.min(end, ep.index);
-    }
-    if (year) end = Math.min(end, year.index);
-    return { title: tidy(s.slice(0, end)) || tidy(s) || name, year: year ? year[0] : '', episode: ep ? `Season ${+ep[1]}, episode ${+ep[2]}` : '', sub, tags };
-  }
   const clock = t => { const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = String(Math.floor(t % 60)).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`; };
   const thumbUrl = (f, big) => (f.hasThumbnail && f.link ? localLink(f.link) + '&thumb=' + (big ? 2 : 1) : '');
 
@@ -803,8 +1185,14 @@ ${head}
       return showFile(lastFile.file, mySeq);
     }
     const name = r.fallback ? '' : safeDecode(r.path.split('/').pop());
+    const listed = r.fallback ? null : fresh('p:' + location.pathname.replace(/[^/]*$/, ''))?.items.find(f => f.name === name && f.link);
+    if (listed) { // just seen in its folder, so there is nothing to ask for
+      lastFile = { key, file: listed, t: Date.now() };
+      setTitle(name);
+      return showFile(listed, mySeq);
+    }
     setTitle(name || 'File');
-    content().innerHTML = `${r.fallback ? crumbs([{ label: 'Home', href: '/', icon: 'home' }, { label: 'File' }]) : pathCrumbs(r.drive, r.path, true)}
+    content().innerHTML = `${fileCrumbs()}
 <section class="viewer card"><div class="viewer-head">${skeletonRows(1)}</div><div class="viewer-body"><div class="spinner"></div></div></section>`;
     setProgress(true);
     let file;
@@ -821,11 +1209,12 @@ ${head}
     lastFile = { key, file, t: Date.now() };
     showFile(file, mySeq);
   }
+  const fileCrumbs = () => { const r = parseRoute(); return r.fallback ? crumbs([{ label: 'Home', href: '/', icon: 'home' }, { label: 'File' }]) : pathCrumbs(r.drive, r.path, true); };
   function showFile(file, mySeq) {
     const video = kindOf(file) === 'video';
     if (video && route.play && !UI.disable_player) return openTheater(file, mySeq);
     if (video) return pageFilm(file, mySeq);
-    if (!$('.viewer')) content().innerHTML = '<section class="viewer"></section>';
+    content().innerHTML = fileCrumbs() + '<section class="viewer"></section>';
     renderViewer(file, mySeq);
   }
 
@@ -842,69 +1231,209 @@ ${head}
           <div class="menu-pop${right ? ' right' : ''}">${OPEN_IN.map(([label, fn]) => `<a class="menu-item" href="${esc(fn(url, file.name))}" data-native>${esc(label)}</a>`).join('')}</div></div>`;
   const detailUrl = () => location.pathname + (route.fallback ? `?id=${encodeURIComponent(route.id)}&a=view` : '?a=view');
 
-  // ---- Video page: poster, facts and actions. Play opens the full-window player. ----
+  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+  const segsHere = () => (route.fallback ? [] : pathSegs(location.pathname));
+
+  // One episode: its still, name, length and plot. `d` has the season's details once they are known.
+  function episodeHtml(g, href, d, current) {
+    const f = g.files[0];
+    const e = (d?.episodes || []).find(x => x.n === g.info.ep) || {};
+    const key = keyOf(href || '');
+    const at = posOf(key);
+    const seen = store.read(SEEN)[key];
+    const min = minutesOf(f) || d?.runtime;
+    return `<a class="ep${current ? ' current' : ''}" href="${esc(href)}" title="${esc(f.name)}">
+  <span class="tile-media">${icon('film')}${picture(e.image || thumbUrl(f))}<span class="tile-play">${icon('play')}</span>${at?.d ? `<span class="bar"><i style="width:${((at.t / at.d) * 100).toFixed(1)}%"></i></span>` : seen ? `<span class="tile-seen" title="Watched">${icon('check')}</span>` : ''}</span>
+  <span class="ep-text"><b>${g.info.ep}. ${esc(e.title || g.info.sub || 'Episode ' + g.info.ep)}</b><span class="muted">${esc([runtime(min), g.files.map(x => qualityOf(x).label).filter(Boolean).join(', '), UI.display_size ? formatSize(f.size) : ''].filter(Boolean).join(' · '))}</span>${e.plot ? `<span class="ep-plot">${esc(e.plot)}</span>` : ''}</span></a>`;
+  }
+
+  // ---- Video page: poster, details, versions and actions. Play opens the full-window player. ----
   function pageFilm(file, mySeq) {
-    const url = absLink(file.link);
-    const info = filmInfo(file.name);
+    const info = filmOf(file, segsHere());
     const canPlay = !UI.disable_player;
-    const at = canPlay && PLAYER.remember_position !== false ? savedPos(posKey()) : 0;
-    const art = UI.poster || thumbUrl(file, true);
-    const playUrl = esc(detailUrl() + '&play=1');
-    const inner = `${icon('video')}${art ? `<img src="${esc(art)}" alt="" onerror="this.remove()">` : ''}`;
-    const facts = [info.year, info.episode, extOf(file).toUpperCase(), UI.display_size ? formatSize(file.size) : '', UI.display_time ? formatDate(file.modifiedTime) : ''].filter(Boolean);
-    const plain = (PLAYER.player || 'movi') !== 'movi' && /^(mkv|avi|wmv|flv|rmvb?|asf)$/.test(extOf(file));
-    content().innerHTML = `<div class="film">
-  ${art ? `<div class="film-backdrop"><img src="${esc(art)}" alt="" onerror="this.parentElement.remove()"></div>` : ''}
-  ${route.fallback ? crumbs([{ label: 'Home', href: '/', icon: 'home' }, { label: info.title }]) : pathCrumbs(route.drive, route.path, true)}
-  <section class="film-main">
-    ${canPlay ? `<a class="film-poster" href="${playUrl}" aria-label="Play">${inner}<span class="film-play">${icon('play')}</span></a>` : `<div class="film-poster">${inner}</div>`}
-    <div>
-      <h1>${esc(info.title)}</h1>
-      ${info.sub ? `<p class="film-sub">${esc(info.sub)}</p>` : ''}
-      <p class="film-facts">${facts.map(f => `<span>${esc(f)}</span>`).join('')}${info.tags.map(t => `<b>${esc(t)}</b>`).join('')}</p>
+    const url = absLink(file.link);
+    const key = posKey();
+    const s = { d: known(info, info.season), versions: [file], groups: [], subs: [] };
+    content().innerHTML = '<div class="film"><div id="film-top"></div><div id="film-eps"></div><div id="film-info"></div><div id="film-more"></div></div>';
+    const film = $('.film');
+
+    function top() {
+      const d = s.d || {};
+      const ep = info.ep && (d.episodes || []).find(e => e.n === info.ep);
+      const at = canPlay && PLAYER.remember_position !== false ? resumeAt(s.versions, key) : null;
+      const min = minutesOf(file) || (info.ep ? 0 : d.runtime) || d.runtime || Math.round((at?.d || 0) / 60);
+      const left = min && at ? Math.max(1, min - Math.round(at.t / 60)) : min;
+      const playUrl = esc(detailUrl() + '&play=1');
+      const thumb = UI.poster || thumbUrl(file, true);
+      const wide = !d.poster && (s.d !== undefined || !thumb); // no poster found: use the picture from the video
+      const art = `${icon('film')}${wide ? picture(thumb) : picture(medium(d.poster))}`;
+      const seen = store.read(SEEN)[key], listed = store.read(LIST)[key];
+      const labels = versionLabels(s.versions);
+      const plainPlayer = (PLAYER.player || 'movi') !== 'movi' && /^(mkv|avi|wmv|flv|rmvb?|asf)$/.test(extOf(file));
+      const tags = [...new Set([qualityOf(file).label, ...info.tags.filter(t => !/^\d+p$|^4k$|^uhd$/i.test(t))].filter(Boolean))];
+      $('#film-top').innerHTML = hero({
+        crumbs: route.fallback ? crumbs([{ label: 'Home', href: '/', icon: 'home' }, { label: info.title }]) : pathCrumbs(route.drive, route.path, true),
+        backdrop: d.backdrop, wide, title: d.title || info.title,
+        art: canPlay ? `<a class="hero-poster${s.d === undefined ? ' loading' : ''}" href="${playUrl}" aria-label="Play">${art}<span class="film-play">${icon('play')}</span></a>` : `<div class="hero-poster">${art}</div>`,
+        sub: info.ep ? [info.label, ep?.title || info.sub].filter(Boolean).join(' · ') : '',
+        facts: [imdbLink(s.d), fact(info.ep && ep?.date ? formatDate(ep.date) : d.year || info.year), fact(runtime(min)), ...tags.map(t => `<b class="tag">${esc(t)}</b>`), canPlay && left ? `<span title="If you start now">Ends at ${esc(timeFmt.format(Date.now() + left * 60000))}</span>` : ''],
+        genres: d.genres, plot: ep?.plot || d.plot,
+        actions: `${s.versions.length > 1 ? `<div class="versions" role="group" aria-label="Quality"><span>Quality</span>${s.versions.map((v, i) => `<a class="chip${v.name === file.name ? ' on' : ''}" href="${esc(v.href)}" data-version title="${esc(v.name)}">${esc(labels[i])}${UI.display_size && !labels[i].includes('·') ? `<small>${esc(formatSize(v.size))}</small>` : ''}</a>`).join('')}</div>` : ''}
       <div class="film-actions">
-        ${canPlay ? `<a class="btn btn-primary play" href="${playUrl}">${icon('play')}${at ? 'Resume from ' + clock(at) : 'Play'}</a>` : ''}
-        ${at ? `<button class="btn" id="restart">${icon('restart')}Start over</button>` : ''}
-        ${UI.disable_video_download ? '' : `<a class="btn" href="${esc(url)}" download>${icon('download')}Download</a>
-        <button class="btn" id="copy-link">${icon('link')}Copy link</button>
-        ${openInMenu(file, url)}`}
+        ${canPlay ? `<a class="btn btn-primary play" href="${playUrl}">${icon('play')}${at ? 'Resume' : 'Play'}</a>` : ''}
+        ${d.trailer ? `<button class="btn" type="button" data-trailer="${esc(d.trailer)}">${icon('film')}Trailer</button>` : ''}
+        ${UI.disable_video_download ? '' : `<a class="btn" href="${esc(url)}" download>${icon('download')}Download</a>${openInMenu(file, url)}`}
+        ${route.fallback || UI.home_rows === false ? '' : `<button class="btn btn-icon toggle${listed ? ' on' : ''}" type="button" data-do="list" title="${listed ? 'Remove from My list' : 'Add to My list'}" aria-pressed="${!!listed}">${icon('bookmark')}</button>`}
+        <button class="btn btn-icon toggle${seen ? ' on' : ''}" type="button" data-do="seen" title="${seen ? 'Mark as not watched' : 'Mark as watched'}" aria-pressed="${!!seen}">${icon('check')}</button>
+        <div class="menu"><button class="btn btn-icon" type="button" data-menu title="More" aria-label="More">${icon('more')}</button><div class="menu-pop right">
+          ${at ? `<button class="menu-item" type="button" data-do="restart">${icon('restart')}Play from the beginning</button>` : ''}
+          ${UI.disable_video_download ? '' : `<button class="menu-item" type="button" data-do="copy">${icon('link')}Copy download link</button>`}
+          <button class="menu-item" type="button" data-do="share">${icon('copy')}Copy page link</button>
+          ${UI.movie_info !== false && !route.fallback ? `<button class="menu-item" type="button" data-do="match">${icon('search')}${s.d ? 'Wrong title?' : 'Find film details'}</button>` : ''}
+        </div></div>
       </div>
-      <p class="film-file">${esc(file.name)}</p>
-      <p class="film-note" id="film-subs" hidden></p>
-      ${plain ? `<p class="film-note">Browsers can't play every ${esc(extOf(file).toUpperCase())} file. If it doesn't play, use “Open in”.</p>` : ''}
-    </div>
-  </section>
-  <section class="film-more" id="film-more" hidden></section>
-</div>`;
-    $('#copy-link')?.addEventListener('click', () => copyText(url));
-    $('#restart')?.addEventListener('click', () => { savePos(posKey(), 0, 0); navigate(detailUrl() + '&play=1'); });
-    findSubtitles(file).then(subs => {
-      if (mySeq !== seq || !subs.length) return;
-      $('#film-subs').textContent = 'Subtitle files: ' + subs.map(s => s.name).join(', ');
-      $('#film-subs').hidden = false;
-    }).catch(() => { /* optional */ });
-    siblings('video').then(all => {
-      const others = all.filter(f => f.name !== file.name);
-      if (mySeq !== seq || !others.length) return;
-      const next = all.findIndex(f => f.name === file.name);
-      const list = all.slice(next + 1).concat(all.slice(0, Math.max(next, 0))).slice(0, 40);
-      const box = $('#film-more');
-      box.innerHTML = '<h2>More in this folder</h2><div class="film-row">' + list.map(f => {
-        const i = filmInfo(f.name);
-        const img = thumbUrl(f);
-        return `<a class="tile" href="${esc(f.href)}" title="${esc(f.name)}"><span class="tile-media">${icon('video')}${img ? `<img loading="lazy" decoding="async" src="${esc(img)}" alt="" onerror="this.remove()">` : ''}<span class="tile-play">${icon('play')}</span></span>
-  <span class="tile-body"><span class="tile-name">${esc(i.sub || i.title)}</span><span class="tile-meta">${esc([i.episode || i.year, UI.display_size ? formatSize(f.size) : ''].filter(Boolean).join(' · '))}</span></span></a>`;
-      }).join('') + '</div>';
-      box.hidden = false;
-    }).catch(() => { /* optional */ });
+      ${at?.d ? `<p class="hero-left"><span class="bar"><i style="width:${((at.t / at.d) * 100).toFixed(1)}%"></i></span>${esc(clock(at.t))} of ${esc(clock(at.d))}</p>` : ''}
+      ${plainPlayer ? `<p class="film-note">Browsers can't play every ${esc(extOf(file).toUpperCase())} file. If it doesn't play, use “Open in”.</p>` : ''}`,
+      });
+    }
+    function about() {
+      const d = s.d || {};
+      const people = [['Director', d.director], ['Writer', d.writer], ['Cast', d.cast], ['Country', d.country], ['Awards', d.awards]];
+      const { width, height } = file.videoMediaMetadata || {};
+      const facts = [['Name', file.name], ['Size', formatSize(file.size)], ['Picture', width && height ? `${width} × ${height}` : ''], ['Length', runtime(minutesOf(file))], ['Added', formatDate(file.createdTime || file.modifiedTime)], ['Subtitles', s.subs.map(x => x.name).join(', ')]];
+      const list = (title, rows) => { const have = rows.filter(([, v]) => v && v.length); return have.length ? `<div><h2>${title}</h2><dl>${have.map(([k, v]) => `<dt>${k}</dt><dd>${esc(Array.isArray(v) ? v.join(', ') : v)}</dd>`).join('')}</dl></div>` : ''; };
+      $('#film-info').innerHTML = `<section class="film-info">${list('Details', people)}${list('File', facts)}</section>`;
+    }
+    function others() {
+      const mine = g => g.files.some(f => f.name === file.name);
+      const eps = info.ep ? s.groups.filter(g => g.info.ep && g.info.season === info.season && plain(g.info.title) === plain(info.title)).sort((a, b) => a.info.ep - b.info.ep) : [];
+      $('#film-eps').innerHTML = eps.length > 1 ? `<section class="row-section"><div class="row-head"><h2>Season ${info.season}</h2></div><div class="episodes">${eps.map(g => episodeHtml(g, g.files[0].href, s.d, mine(g))).join('')}</div></section>` : '';
+      const at = s.groups.findIndex(mine);
+      const rest = s.groups.slice(at + 1).concat(s.groups.slice(0, Math.max(at, 0))).filter(g => !eps.includes(g)).slice(0, 40);
+      const wide = !info.film;
+      $('#film-more').innerHTML = row('More in this folder', rest.map(({ info: i, files: [f] }) => filmTile({ href: f.href, key: keyOf(f.href), info: i, wide, img: thumbUrl(f), title: i.film ? i.title : f.name.replace(/\.[^.]+$/, ''), tip: f.name, tag: qualityOf(f).label, meta: i.label || (wide && UI.display_size ? formatSize(f.size) : '') })));
+      fillTiles($('#film-more'));
+    }
+    const live = fn => v => { if (mySeq === seq) fn(v); };
+
+    film.addEventListener('click', e => {
+      const v = e.target.closest('[data-version]');
+      if (v && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); return navigate(v.getAttribute('href'), true); }
+      const does = e.target.closest('[data-do]')?.dataset.do;
+      const d = s.d || {};
+      if (does === 'copy') copyText(url);
+      if (does === 'share') copyText(location.origin + detailUrl(), 'Page link copied');
+      if (does === 'restart') { s.versions.forEach(x => store.set(POS_KEY, x.href ? keyOf(x.href) : key)); navigate(detailUrl() + '&play=1'); }
+      if (does === 'seen') { const on = !store.read(SEEN)[key]; store.set(SEEN, key, on && Date.now(), 1000); if (on) store.set(POS_KEY, key); toast(on ? 'Marked as watched' : 'Marked as not watched'); top(); }
+      if (does === 'list') { const on = !store.read(LIST)[key]; store.set(LIST, key, on && { w: Date.now(), n: d.title || info.title, s: info.label, i: d.poster || '' }); toast(on ? 'Added to My list' : 'Removed from My list'); top(); }
+      if (does === 'match') fixMatch(info, () => render());
+      if (does) $$('.menu.open').forEach(m => m.classList.remove('open'));
+    });
+
+    top(); about();
+    lookup(info, info.season).then(live(d => { if (s.d === undefined || d) { s.d = d; top(); about(); if (info.ep) others(); } }));
+    findSubtitles(file).then(live(x => { s.subs = x; if (x.length) about(); })).catch(() => { /* optional */ });
+    siblings('video').then(live(all => {
+      s.groups = groupFilms(all, segsHere);
+      s.versions = s.groups.find(g => g.files.some(f => f.name === file.name))?.files || [file];
+      if (s.versions.length > 1) top();
+      others();
+    })).catch(() => { /* optional */ });
+  }
+
+  // Choose the right film by hand; remembered in this browser.
+  function fixMatch(info, done) {
+    const m = modal(`<h2>Which title is this?</h2><p class="muted">Your choice is saved in this browser. To set it for every visitor, add the IMDb ID to the file name, like <code>${esc(info.title)} {tt1234567}</code>.</p>
+      <form class="match-form"><input class="input" type="search" value="${esc(info.title)}" aria-label="Title" autofocus><button class="btn btn-primary">Search</button></form>
+      <div class="match-list"></div>
+      <div class="match-end"><button class="btn btn-ghost" type="button" data-pick="none">Show no details</button>${store.read(MATCH_KEY)[matchKey(info)] ? '<button class="btn btn-ghost" type="button" data-pick="auto">Match automatically</button>' : ''}</div>`, 'match');
+    const list = $('.match-list', m);
+    const find = async () => {
+      list.innerHTML = '<div class="spinner"></div>';
+      const r = await fetch(`/${route.drive || 0}:movie?${new URLSearchParams({ find: $('.input', m).value, type: info.type })}`).then(x => x.json()).catch(() => ({}));
+      list.innerHTML = r.results?.length ? r.results.map(x => `<button type="button" class="tile poster" data-pick="${esc(x.id)}" data-type="${esc(x.type)}"><span class="tile-media">${icon('film')}${picture(x.poster)}</span><span class="tile-body"><span class="tile-name">${esc(x.title)}</span><span class="tile-meta">${esc([x.year, x.type === 'series' ? 'Series' : ''].filter(Boolean).join(' · '))}</span></span></button>`).join('') : emptyState('search', 'Nothing found', 'Try fewer words, or the original title.');
+    };
+    $('form', m).addEventListener('submit', e => { e.preventDefault(); find(); });
+    m.addEventListener('click', e => {
+      const p = e.target.closest('[data-pick]');
+      if (!p) return;
+      const id = p.dataset.pick;
+      store.set(MATCH_KEY, matchKey(info), id === 'auto' ? null : id === 'none' ? 'none' : { id, type: p.dataset.type });
+      m.close();
+      done();
+    });
+    find();
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-trailer]');
+    if (b) modal(`<iframe src="https://www.youtube-nocookie.com/embed/${esc(b.dataset.trailer)}?autoplay=1&rel=0" title="Trailer" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`, 'trailer');
+  });
+
+  // Where to continue: the latest position among a video's versions.
+  function resumeAt(versions, key) {
+    return [...versions.map(v => (v.href ? keyOf(v.href) : key)), key].map(posOf).filter(p => p && p.t).sort((a, b) => b.w - a.w)[0] || null;
   }
 
   // ---- Full-window player ----
-  function openTheater(file, mySeq) {
+  // Panels drawn over the picture. Movi keeps them inside its own shadow tree (so they work in
+  // fullscreen), where the page's stylesheet doesn't reach, so they bring their own.
+  const PANEL_CSS = `
+.gp{position:absolute;inset:0;font:14px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#f3f4f6;text-align:left}
+.gp *{box-sizing:border-box}.gp button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0;text-align:left}
+.gp button:focus-visible{outline:2px solid #fff;outline-offset:2px}.gp svg{width:20px;height:20px;flex:none}
+.gp-corner{position:static}.gp-shade{position:absolute;inset:0;background:rgba(0,0,0,.45)}
+.gp-side{position:absolute;inset:0 0 0 auto;width:min(430px,100%);display:flex;flex-direction:column;background:rgba(24,25,28,.96);animation:gp-in .22s cubic-bezier(.2,.8,.2,1)}
+.gp-side header{display:flex;align-items:center;justify-content:space-between;padding:18px 20px 12px;font-size:17px;font-weight:600}
+.gp-side header button{width:40px;height:40px;border-radius:50%;display:grid;place-items:center}.gp-side header button:hover{background:rgba(255,255,255,.12)}
+.gp-list{overflow:auto;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.25) transparent;padding:0 12px 104px;flex:1;overscroll-behavior:contain}
+.gp-item{display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px;align-items:center;width:100%;padding:8px!important;border-radius:10px}
+.gp-item:hover{background:rgba(255,255,255,.08)!important}.gp-item[aria-current=true]{background:rgba(255,255,255,.13)!important}
+.gp-pic{position:relative;display:grid;place-items:center;aspect-ratio:16/9;border-radius:7px;overflow:hidden;background:#33363b;color:#9aa0a8}
+.gp-pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.gp-pic i{position:absolute;left:0;bottom:0;height:3px;background:var(--gp-accent)}
+.gp-item b{display:block;font-weight:550;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.gp small{font-size:12.5px;color:#b4b9c0}
+.gp-card{display:flex;align-items:center;gap:14px;width:min(420px,calc(100vw - 32px));padding:10px;border-radius:14px;background:rgba(24,25,28,.95);box-shadow:0 12px 32px rgba(0,0,0,.4);animation:gp-up .25s cubic-bezier(.2,.8,.2,1)}
+.gp-card .gp-pic{width:136px;flex:none}.gp-card b{display:block;margin:1px 0 9px;font-size:14.5px;line-height:1.3;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.gp-btns{display:flex;gap:8px}.gp .gp-btn{height:34px;padding:0 14px;border-radius:9px;background:rgba(255,255,255,.14);font-weight:550;display:inline-flex;align-items:center;gap:8px}
+.gp .gp-btn:hover{background:rgba(255,255,255,.24)}.gp .gp-btn.main{background:#fff;color:#17181b}.gp .gp-btn.main:hover{background:#e3e5e8}
+.gp-skip{height:44px!important;padding:0 20px!important;border-radius:11px!important;background:#fff!important;color:#17181b!important;font-size:15px;box-shadow:0 8px 24px rgba(0,0,0,.35);animation:gp-up .25s cubic-bezier(.2,.8,.2,1)}
+.gp-still{display:flex;flex-direction:column;justify-content:center;padding:0 40% 0 max(5%,28px);background:linear-gradient(90deg,rgba(0,0,0,.82),rgba(0,0,0,.45) 55%,transparent);animation:gp-fade .5s}
+.gp-still img{max-width:min(320px,60%);max-height:110px;object-fit:contain;object-position:left;margin-bottom:18px}
+.gp-still h2{margin:0 0 6px;font-size:clamp(24px,3.4vw,42px);line-height:1.12;letter-spacing:-.02em}.gp-still h3{margin:0 0 6px;font-size:clamp(17px,1.8vw,22px);font-weight:600}
+.gp-still p{margin:8px 0 0;font-size:clamp(14px,1.25vw,17px);line-height:1.55;max-width:62ch;color:#dfe2e6;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+@media(max-width:640px){.gp-still{padding:0 12% 0 24px}.gp-item{grid-template-columns:108px minmax(0,1fr)}.gp-card .gp-pic{width:104px}}
+@keyframes gp-in{from{transform:translateX(40px);opacity:0}}@keyframes gp-up{from{transform:translateY(14px);opacity:0}}@keyframes gp-fade{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.gp *,.gp{animation:none!important}}`;
+  function panel(html, cls = '') {
+    const el = document.createElement('div');
+    el.className = 'gp ' + cls;
+    el.style.setProperty('--gp-accent', getComputedStyle(document.documentElement).getPropertyValue('--accent') || '#2e90d1');
+    el.innerHTML = `<style>${PANEL_CSS}</style>${html}`;
+    return el;
+  }
+
+  const QUALITY_KEY = 'gdi-quality'; // the picture height the visitor last chose
+  // The version of a film to open: the quality chosen before if there is one, otherwise the best.
+  function pickVersion(files) {
+    const want = +localStorage.getItem(QUALITY_KEY) || 0;
+    return (want && files.find(f => qualityOf(f).height <= want)) || files[0];
+  }
+
+  // What is playing: { file, group, groups, d }. Shared by the player, its panels and the saved position.
+  let watch = null;
+  const headline = (info, d) => ({
+    title: d?.title || info.title,
+    sub: info.ep ? [info.label, (d?.episodes || []).find(e => e.n === info.ep)?.title || info.sub].filter(Boolean).join(' · ') : '',
+    image: (d?.episodes || []).find(e => e.n === info.ep)?.image || small(d?.backdrop) || '',
+  });
+  const groupIndex = () => watch.groups.indexOf(watch.group);
+
+  async function openTheater(file, mySeq) {
     const box = document.createElement('div');
     box.className = 'theater';
-    box.innerHTML = `<div class="stage" id="preview"></div>
-<div class="theater-top"><button class="btn btn-ghost btn-icon" id="theater-back" aria-label="Back">${icon('back')}</button><span>${esc(filmInfo(file.name).title)}</span></div>`;
+    const info = filmOf(file, segsHere());
+    box.innerHTML = `<div class="stage" id="preview"><div class="spinner"></div></div>
+<div class="theater-top"><button class="btn btn-ghost btn-icon" id="theater-back" aria-label="Back">${icon('back')}</button><span>${esc([info.title, headline(info, known(info, info.season)).sub].filter(Boolean).join(' · '))}</span></div>`;
     content().innerHTML = '';
     document.body.appendChild(box);
     document.body.classList.add('theater-on');
@@ -912,7 +1441,7 @@ ${head}
     const wake = () => {
       box.classList.remove('idle');
       clearTimeout(idle);
-      idle = setTimeout(() => { if (!box.querySelector('.spinner, .empty')) box.classList.add('idle'); }, 3000);
+      idle = setTimeout(() => { if (!box.querySelector('.spinner, .empty, .gp')) box.classList.add('idle'); }, 3000);
     };
     const onKey = e => { if (e.key === 'Escape' && !document.fullscreenElement && !e.defaultPrevented) leaveTheater(); };
     ['pointermove', 'pointerdown', 'keydown'].forEach(n => box.addEventListener(n, wake));
@@ -924,7 +1453,15 @@ ${head}
       document.removeEventListener('keydown', onKey);
       document.body.classList.remove('theater-on');
       box.remove();
+      watch = null;
     });
+    const all = await withTimeout(siblings('video'), 5000, []);
+    if (mySeq !== seq) return;
+    const groups = groupFilms(all.filter(f => extOf(f) !== 'm3u8'), segsHere);
+    let group = groups.find(g => g.files.some(f => f.name === file.name));
+    if (!group) { group = { info, files: [file] }; groups.length = 0; groups.push(group); }
+    watch = { file, group, groups, d: known(info, info.season) };
+    lookup(info, info.season).then(d => { if (watch?.group === group) watch.d = d; });
     const stage = $('#preview');
     previewVideo(stage, file, absLink(file.link), mySeq).catch(err => { if (mySeq === seq) stage.innerHTML = errorState(err); });
   }
@@ -934,7 +1471,113 @@ ${head}
     if (history.state?.film) { landOn = detailUrl(); history.back(); } else navigate(detailUrl(), true);
   }
 
-  function renderViewer(file, mySeq) {
+  // Panels over the picture, for any player: `surface` shows and hides them, `go` plays another group.
+  function playerExtras(video, surface, go) {
+    const root = $('.theater');
+    // Screen readers hear the new time after a jump.
+    const live = Object.assign(document.createElement('div'), { className: 'sr-only' });
+    live.setAttribute('role', 'status');
+    root.append(live);
+    let sayTimer;
+    const sayTime = () => { clearTimeout(sayTimer); sayTimer = setTimeout(() => { live.textContent = `${clock(video.currentTime)} of ${clock(video.duration || 0)}`; }, 700); };
+    const next = () => watch.groups[groupIndex() + 1];
+    const follow = () => { const n = next(); return watch.group.info.ep && n?.info.ep ? n : null; }; // episodes follow on, films don't
+    const pic = (g, d) => headline(g.info, d).image || thumbUrl(g.files[0]);
+    let open = '', hidden = null, stillTimer;
+    const hide = id => { surface.hide(id); if (open === id) open = ''; };
+
+    // Everything in this folder, or the season's episodes.
+    function toggleList() {
+      if (open === 'list') return hide('list');
+      hide('still');
+      const d = watch.d;
+      const now = groupIndex();
+      const el = panel(`<div class="gp-shade" data-x></div><aside class="gp-side" role="dialog" aria-label="Videos in this folder"><header>${watch.group.info.ep ? 'Season ' + watch.group.info.season : 'In this folder'}<button data-x aria-label="Close">${icon('x')}</button></header><div class="gp-list">${watch.groups.map((g, i) => {
+        const h = headline(g.info, plain(g.info.title) === plain(watch.group.info.title) ? d : known(g.info, g.info.season));
+        const at = posOf(keyOf(g.files[0].href || ''));
+        return `<button class="gp-item" data-i="${i}" aria-current="${i === now}"><span class="gp-pic">${icon('film')}${picture(h.image && g.info.ep ? h.image : thumbUrl(g.files[0]) || h.image)}${at?.d ? `<i style="width:${(at.t / at.d) * 100}%"></i>` : ''}</span><span><b>${esc(g.info.ep ? h.sub.replace(/^S\d+ E(\d+)( · )?/, (m, n, dot) => (dot ? n + '. ' : 'Episode ' + n)) : h.title)}</b><small>${esc([runtime(minutesOf(g.files[0])), g.files.map(f => qualityOf(f).label).filter(Boolean).join(', '), i === now ? 'Playing' : ''].filter(Boolean).join(' · '))}</small></span></button>`;
+      }).join('')}</div></aside>`);
+      el.addEventListener('click', e => {
+        e.stopPropagation();
+        if (e.target.closest('[data-x]')) return hide('list');
+        const b = e.target.closest('[data-i]');
+        if (b) { hide('list'); if (+b.dataset.i !== groupIndex()) go(+b.dataset.i); }
+      });
+      surface.show('list', el, 'fill');
+      open = 'list';
+      const cur = $('[aria-current=true]', el);
+      cur?.scrollIntoView({ block: 'center' });
+      cur?.focus({ preventScroll: true });
+    }
+
+    // "Up next" near the end of an episode.
+    function showNext() {
+      const n = follow();
+      if (!n || hidden === watch.group || open === 'next') return;
+      if (open === 'skip') hide('skip');
+      if (open) return;
+      const h = headline(n.info, watch.d);
+      const el = panel(`<div class="gp-card" role="dialog" aria-label="Up next"><span class="gp-pic">${icon('film')}${picture(pic(n, watch.d))}</span><span><small>Up next</small><b>${esc(h.sub || h.title)}</b><span class="gp-btns"><button class="gp-btn main" data-go>Play now</button><button class="gp-btn" data-no>Hide</button></span></span></div>`, 'gp-corner');
+      el.addEventListener('click', e => {
+        e.stopPropagation();
+        if (e.target.closest('[data-go]')) { hide('next'); go(groupIndex() + 1); }
+        if (e.target.closest('[data-no]')) { hidden = watch.group; hide('next'); }
+      });
+      surface.show('next', el, 'bottom-end');
+      open = 'next';
+    }
+
+    // Skip buttons for files whose chapters mark an intro, a recap or the credits.
+    function chapterNow(t) {
+      const list = surface.chapters?.() || [];
+      const c = list.find((x, i) => t >= x.start && t < (x.end || list[i + 1]?.start || Infinity) - 1);
+      const name = String(c?.title || '').trim();
+      const kind = /^(intro|opening|op|title sequence|opening credits|main titles?)\b/i.test(name) ? 'intro' : /\b(recap|previously)\b/i.test(name) ? 'recap' : /^(end(ing)? credits|credits|ending|outro|ed)\b/i.test(name) ? 'credits' : '';
+      return kind ? { kind, end: c.end || list[list.indexOf(c) + 1]?.start } : null;
+    }
+    function tick() {
+      const t = video.currentTime, d = video.duration;
+      if (!watch || !d || !isFinite(d)) return;
+      const c = chapterNow(t);
+      if (follow() && d > 40 && (d - t <= 20 || c?.kind === 'credits')) return showNext();
+      if (open === 'next') hide('next');
+      if (c && c.end && c.kind !== 'credits') {
+        if (open) return;
+        const el = panel(`<button class="gp-btn gp-skip">Skip ${c.kind}${icon('next')}</button>`, 'gp-corner');
+        el.addEventListener('click', e => { e.stopPropagation(); video.currentTime = c.end; hide('skip'); });
+        surface.show('skip', el, 'bottom-end');
+        open = 'skip';
+      } else if (open === 'skip') hide('skip');
+    }
+
+    // Left paused for a moment: say what this is.
+    function still() {
+      clearTimeout(stillTimer);
+      if (open === 'still') hide('still');
+      if (!video.paused || video.ended || !watch?.d) return;
+      stillTimer = setTimeout(() => {
+        if (!watch?.d || !video.paused || open || !(video.currentTime > 0)) return;
+        const { d, group: { info } } = watch;
+        const h = headline(info, d);
+        const plot = (d.episodes || []).find(e => e.n === info.ep)?.plot || d.plot;
+        surface.show('still', panel(`${d.logo ? `<img src="${esc(d.logo)}" alt="" referrerpolicy="no-referrer" onerror="this.nextElementSibling.hidden=false;this.remove()"><h2 hidden>${esc(h.title)}</h2>` : `<h2>${esc(h.title)}</h2>`}${h.sub ? `<h3>${esc(h.sub)}</h3>` : ''}<small>${esc([d.year, runtime(Math.round(video.duration / 60)), d.rating ? 'IMDb ' + d.rating.toFixed(1) : '', (d.genres || []).slice(0, 3).join(', ')].filter(Boolean).join('  ·  '))}</small><p>${esc(plot)}</p>`, 'gp-still'), 'fill', false);
+        open = 'still';
+      }, 5000);
+    }
+    video.addEventListener('timeupdate', tick);
+    ['pause', 'play', 'seeking'].forEach(n => video.addEventListener(n, still));
+    ['pointermove', 'pointerdown', 'keydown'].forEach(n => root.addEventListener(n, still));
+    const onKey = e => {
+      if (e.key === 'Escape' && open === 'list') { e.preventDefault(); e.stopPropagation(); hide('list'); }
+      if (e.key.toLowerCase() === 'e' && !e.ctrlKey && !e.metaKey && !e.altKey && watch?.groups.length > 1) toggleList();
+      if (/^(Arrow(Left|Right)|Home|End|[jl\d])$/i.test(e.key)) sayTime();
+    };
+    document.addEventListener('keydown', onKey, true);
+    onLeave(() => { clearTimeout(stillTimer); clearTimeout(sayTimer); document.removeEventListener('keydown', onKey, true); });
+    return { toggleList, follow, sayTime, reset() { ['list', 'next', 'skip', 'still'].forEach(hide); hidden = null; } };
+  }
+
+  function viewerHead(file) {
     const kind = kindOf(file);
     const url = absLink(file.link);
     const gd = GDOC[file.mimeType];
@@ -946,18 +1589,22 @@ ${head}
       actions = gd.formats.map((ext, i) => `<a class="btn${i === 0 ? ' btn-primary' : ''}" href="${esc(url)}&fmt=${ext}" download>${icon('download')}${ext.toUpperCase()}</a>`).join('');
     } else if (!noDownload) {
       actions = `<a class="btn btn-primary" href="${esc(url)}" download>${icon('download')}Download</a>
-        <button class="btn" id="copy-link">${icon('link')}Copy link</button>
+        <button class="btn" data-copy="${esc(url)}">${icon('link')}Copy link</button>
         ${kind === 'audio' ? openInMenu(file, url, true) : ''}`;
     }
 
+    return `<div class="viewer-title">${iconFor(file)}<div><h1 title="${esc(file.name)}">${esc(file.name)}</h1><p class="muted">${esc(meta.join(' · '))}</p></div></div>
+    <div class="viewer-actions">${actions}</div>`;
+  }
+  function renderViewer(file, mySeq) {
+    const kind = kindOf(file);
+    const url = absLink(file.link);
+    const gd = GDOC[file.mimeType];
     $('.viewer').outerHTML = `<section class="viewer card">
-  <div class="viewer-head">
-    <div class="viewer-title">${iconFor(file)}<div><h1 title="${esc(file.name)}">${esc(file.name)}</h1><p class="muted">${esc(meta.join(' · '))}</p></div></div>
-    <div class="viewer-actions">${actions}</div>
-  </div>
+  <div class="viewer-head">${viewerHead(file)}</div>
   <div class="viewer-body" id="preview"></div>
 </section>`;
-    $('#copy-link')?.addEventListener('click', () => copyText(url));
+    $('.viewer').addEventListener('click', e => { const b = e.target.closest('[data-copy]'); if (b) copyText(b.dataset.copy); });
 
     const box = $('#preview');
     const previewers = { audio: previewAudio, image: previewImage, pdf: previewPdf, code: previewText };
@@ -965,7 +1612,7 @@ ${head}
     else if (previewers[kind] && !(UI.disable_player && kind === 'audio')) {
       Promise.resolve(previewers[kind](box, file, url, mySeq)).catch(err => { if (mySeq === seq) box.innerHTML = errorState(err); });
     }
-    else box.innerHTML = emptyState(kind === 'file' ? 'file' : kind, 'No preview available', noDownload ? '' : 'Download the file to open it.');
+    else box.innerHTML = emptyState(kind === 'file' ? 'file' : kind, 'No preview available', kind === 'audio' && UI.disable_audio_download ? '' : 'Download the file to open it.');
   }
 
   // Siblings of the current file (for galleries, playlists and subtitles), from the parent folder.
@@ -1042,32 +1689,119 @@ ${head}
   }
   const withTimeout = (p, ms, fallback) => Promise.race([p.catch(() => fallback), new Promise(r => setTimeout(() => r(fallback), ms))]);
 
-  // Resume where you stopped (per file path, last 100 videos).
-  const POS_KEY = 'gdi-pos';
-  function savedPos(key) { try { return (JSON.parse(localStorage.getItem(POS_KEY)) || {})[key] || 0; } catch (_) { return 0; } }
-  function savePos(key, t, d) {
-    try {
-      const all = JSON.parse(localStorage.getItem(POS_KEY)) || {};
-      delete all[key];
-      if (t > 5 && d && t < d - 10) all[key] = Math.floor(t);
-      const keys = Object.keys(all);
-      if (keys.length > 100) delete all[keys[0]];
-      localStorage.setItem(POS_KEY, JSON.stringify(all));
-    } catch (_) { /* storage full or blocked */ }
-  }
   const posKey = () => location.pathname + (route.fallback ? '?id=' + route.id : '');
-  function rememberPosition(video) {
-    if (PLAYER.remember_position === false) return;
+  // Where to start: the time in the link, or where the visitor stopped, in any version of this video.
+  const startAt = () => route.t || (PLAYER.remember_position === false ? 0 : resumeAt(watch.group.files, posKey())?.t || 0);
+  function keepPosition(t, d) {
+    if (PLAYER.remember_position === false || !watch) return;
     const key = posKey();
+    const h = headline(watch.group.info, watch.d);
+    savePos(key, t, d, { n: h.title, s: h.sub, i: h.image || thumbUrl(watch.file) });
+    // One place per film: forget where the other versions were.
+    watch.group.files.forEach(f => { const k = f.href && keyOf(f.href); if (k && k !== key && posOf(k)) store.set(POS_KEY, k); });
+    // A finished episode puts the next one under "Continue watching".
+    const next = watch.groups[groupIndex() + 1];
+    if (!posOf(key) && t > 5 && watch.group.info.ep && next?.info.ep && !posOf(keyOf(next.files[0].href))) {
+      const n = headline(next.info, watch.d);
+      store.set(POS_KEY, keyOf(pickVersion(next.files).href), { t: 0, d: 0, w: Date.now(), n: n.title, s: n.sub, i: n.image || thumbUrl(next.files[0]) }, 100);
+    }
+  }
+  function rememberPosition(video) {
     let last = 0;
-    const resume = () => { const t = savedPos(key); if (t && t < video.duration - 10) video.currentTime = t; };
+    const resume = () => { const t = startAt(); if (t && t < video.duration - 10) video.currentTime = t; };
     if (video.localName === 'movi-player') { /* starts at "startat" by itself */ } else if (video.readyState >= 1) resume(); else video.addEventListener('loadedmetadata', resume, { once: true });
-    video.addEventListener('timeupdate', () => { if (!video.paused && Date.now() - last > 4000) { last = Date.now(); savePos(posKey(), video.currentTime, video.duration); } });
-    video.addEventListener('ended', () => savePos(posKey(), 0, 0));
+    const save = () => { last = Date.now(); if (video.duration) keepPosition(video.currentTime, video.duration); };
+    video.addEventListener('timeupdate', () => { if (!video.paused && Date.now() - last > 4000) save(); });
+    video.addEventListener('pause', save);
+    video.addEventListener('ended', () => keepPosition(video.duration, video.duration));
+    const hidden = () => { if (document.visibilityState === 'hidden') save(); };
+    document.addEventListener('visibilitychange', hidden);
+    onLeave(() => document.removeEventListener('visibilitychange', hidden));
+  }
+  // Seeking that works the same in every player other than Movi, which has all of this built in:
+  // arrows or J and L for 10 seconds, 0 to 9 for tenths of the video, and double taps on touch screens.
+  function smoothSeek(video, sayTime) {
+    const root = $('.theater'), stage = $('.stage', root);
+    const note = document.createElement('div');
+    note.className = 'seek-note';
+    note.setAttribute('aria-hidden', 'true');
+    root.append(note);
+    let total = 0, goal = 0, timer;
+    const to = t => { if (isFinite(video.duration)) video.currentTime = Math.min(Math.max(0, t), video.duration - 0.1); };
+    // Quick presses add up and are counted from where the last one was heading, not from a seek still under way.
+    const jump = s => {
+      if (!total || Math.sign(total) !== Math.sign(s)) { total = 0; goal = video.currentTime; }
+      total += s; goal = Math.min(Math.max(0, goal + s), video.duration || 0);
+      to(goal);
+      note.textContent = `${total > 0 ? '+' : '−'}${Math.abs(total)} s`;
+      note.className = 'seek-note show ' + (s > 0 ? 'right' : 'left');
+      clearTimeout(timer);
+      timer = setTimeout(() => { note.classList.remove('show'); total = 0; }, 800);
+      sayTime();
+    };
+    const onKey = e => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || root.querySelector('.gp [data-i]') || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.target.closest?.('[role^=menu],[role=slider]')) return;
+      const k = e.key.toLowerCase();
+      const does = k === 'arrowleft' || k === 'j' ? () => jump(-10) : k === 'arrowright' || k === 'l' ? () => jump(10)
+        : /^\d$/.test(k) ? () => to((video.duration * k) / 10) : k === 'home' ? () => to(0) : k === 'end' ? () => to(video.duration) : null;
+      if (!does || !video.duration) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      does();
+    };
+    let tap = { t: 0, side: 0 };
+    const onTap = e => {
+      const p = e.changedTouches[0], r = stage.getBoundingClientRect(), x = (p.clientX - r.left) / r.width;
+      const side = x < 0.35 ? -1 : x > 0.65 ? 1 : 0;
+      const again = side && side === tap.side && Date.now() - tap.t < 320 && (p.clientY - r.top) / r.height < 0.82;
+      tap = { t: Date.now(), side };
+      if (!again) return;
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+      jump(side * 10);
+    };
+    document.addEventListener('keydown', onKey, true);
+    stage.addEventListener('touchend', onTap, { capture: true, passive: false });
+    onLeave(() => { clearTimeout(timer); document.removeEventListener('keydown', onKey, true); });
+    return jump;
+  }
+
+  // Players other than Movi: quality and episode buttons in the bar at the top, and the same panels.
+  function plainExtras(video) {
+    const root = $('.theater');
+    const bar = $('.theater-top');
+    const { files } = watch.group;
+    const open = f => { history.replaceState(history.state, '', f.href + '&play=1'); lastFile = { key: keyOf(f.href), file: f, t: Date.now() }; render(); };
+    const shown = new Map();
+    const hide = id => { shown.get(id)?.remove(); shown.delete(id); };
+    const extras = playerExtras(video, { show(id, el, place) { hide(id); if (place === 'bottom-end') el.classList.add('gp-float'); root.appendChild(el); shown.set(id, el); }, hide }, i => open(pickVersion(watch.groups[i].files)));
+    const jump = smoothSeek(video, extras.sayTime);
+    if (files.length > 1) {
+      const labels = versionLabels(files);
+      const pick = Object.assign(document.createElement('select'), { className: 'theater-quality', title: 'Quality', innerHTML: files.map((f, i) => `<option value="${i}"${f.name === watch.file.name ? ' selected' : ''}>${esc(labels[i])}</option>`).join('') });
+      pick.setAttribute('aria-label', 'Quality');
+      pick.addEventListener('change', () => {
+        const f = files[pick.value];
+        localStorage.setItem(QUALITY_KEY, qualityOf(f).height);
+        store.set(POS_KEY, posKey()); // continue from here in the other file
+        if (video.currentTime > 5) store.set(POS_KEY, keyOf(f.href), { t: Math.floor(video.currentTime), d: Math.floor(video.duration), w: Date.now(), n: watch.group.info.title }, 100);
+        video.pause();
+        open(f);
+      });
+      bar.append(pick);
+    }
+    if (watch.groups.length > 1) {
+      const b = Object.assign(document.createElement('button'), { className: 'btn btn-ghost btn-icon', type: 'button', title: 'Episodes and videos (E)', innerHTML: icon('list') });
+      b.setAttribute('aria-label', 'Episodes and videos');
+      b.addEventListener('click', extras.toggleList);
+      bar.append(b);
+    }
+    video.addEventListener('ended', () => { if (extras.follow()) open(pickVersion(watch.groups[groupIndex() + 1].files)); });
+    return jump;
   }
 
   async function previewVideo(box, file, url, mySeq) {
-    const poster = UI.poster || thumbUrl(file, true);
+    const poster = UI.poster || watch.d?.backdrop || thumbUrl(file, true);
     const isHls = /\.m3u8$/i.test(file.name);
     // ArtPlayer steps in where Movi can't play: playlists (Movi recognises them by their URL, which
     // signed links hide) and browsers without WebCodecs.
@@ -1138,7 +1872,12 @@ ${head}
         art.notice.show = 'Subtitle: ' + f.name;
         fileInput.value = '';
       });
-      art.on('ready', () => { rememberPosition(art.video); start(art); });
+      art.on('ready', () => {
+        rememberPosition(art.video);
+        const jump = plainExtras(art.video);
+        [['back', -10, 'Back 10 seconds'], ['forward', 10, 'Forward 10 seconds']].forEach(([name, s, tooltip], i) => art.controls.add({ name, position: 'left', index: 11 + i, html: `<span${s > 0 ? ' style="display:flex;transform:scaleX(-1)"' : ' style="display:flex"'}>${icon('restart')}</span>`, tooltip, click: () => jump(s) }));
+        start(art);
+      });
       onLeave(() => art.destroy(false));
       return;
     }
@@ -1156,54 +1895,108 @@ ${head}
       const attrs = {
         class: 'art-box', controls: '', playsinline: '', preload: 'auto', wasmurl: cdn + 'movi.wasm', fallback: 'native',
         autoplay: '', showtitle: '', titlemode: 'both back', theme: 'dark', themecolor: accent, subtitlepicker: '', thumb: '',
-        persist: 'volume muted speed audiolang subtitlelang', persistkey: 'gdi',
+        fastseek: '', doubletap: 'true', smoothwarning: '',
+        persist: 'volume muted speed audiolang subtitlelang stablevolume ambient', persistkey: 'gdi',
       };
       for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, val);
       // Start with a subtitle file only when it is in the visitor's language or names none; the menu has the rest.
       const mine = (navigator.language || 'en').slice(0, 2).toLowerCase();
-      const load = (f, list, next) => {
-        const info = filmInfo(f.name);
-        const art = UI.poster || thumbUrl(f, true);
-        const at = PLAYER.remember_position === false ? 0 : savedPos(posKey());
-        el.setAttribute('title', [info.title, info.episode, info.sub].filter(Boolean).join(' · '));
+      const linkOf = f => absLink(f.link);
+      const dress = () => {
+        const h = headline(watch.group.info, watch.d);
+        el.setAttribute('title', [h.title, h.sub].filter(Boolean).join(' · '));
+        const art = UI.poster || watch.d?.backdrop || thumbUrl(watch.file, true);
         if (art) el.setAttribute('poster', art); else el.removeAttribute('poster');
+      };
+      const load = (list, next) => {
+        const { file: f, group: { files } } = watch;
+        dress();
+        const at = startAt();
         if (at) el.setAttribute('startat', at); else el.removeAttribute('startat');
         const own = list.findIndex(s => !s.lang || s.lang.startsWith(mine));
+        const labels = versionLabels(files);
+        // Several versions of one film become the player's quality menu.
+        const ladder = files.length < 2 ? '' : files.map((v, i) => {
+          const length = (v.videoMediaMetadata?.durationMillis || 0) / 1000 || (watch.d?.runtime || 0) * 60;
+          return `<source src="${esc(linkOf(v))}" data-label="${esc(labels[i])}" data-height="${qualityOf(v).height || 1}"${length && v.size ? ` data-bandwidth="${Math.round((v.size * 8) / length)}"` : ''}${v.name === f.name ? ' data-default' : ''}>`;
+        }).join('');
+        const ring = '<span slot="spinner" class="spinner"></span>'; // Movi's own loading mark looks like a play button
         if (!next) {
-          el.innerHTML = trackTags(list, own);
-          el.src = absLink(f.link);
+          el.innerHTML = ring + ladder + trackTags(list, own);
+          if (!ladder) el.src = linkOf(f);
           return;
         }
         // Once running, Movi reads new subtitle files only from here, not from <track> tags.
-        el.innerHTML = '';
-        el.source({ video: { src: absLink(f.link) }, subtitles: list.map(s => ({ src: s.vtt, lang: s.lang || 'und', label: s.name, format: 'vtt' })) });
+        el.innerHTML = ring + ladder;
+        el.source({ video: { src: linkOf(f) }, subtitles: list.map(s => ({ src: s.vtt, lang: s.lang || 'und', label: s.name, format: 'vtt' })) });
         if (own >= 0) el.addEventListener('loadeddata', () => el.selectSubtitleLang(list[own].lang || 'und'), { once: true });
       };
-      load(file, tracks);
+      load(tracks);
       rememberPosition(el);
       box.replaceChildren(el);
       el.addEventListener('back', e => { e.preventDefault(); leaveTheater(); });
       onLeave(() => { el.pause(); el.remove(); });
+      el.setShortcut('loop', 'o');
+      el.setShortcut('seekback', ['arrowleft', 'j']);
+      el.setShortcut('seekforward', ['arrowright', 'l']);
+
+      const extras = playerExtras(el, {
+        show: (id, content, placement, interactive = true) => el.showOverlay({ id, content, placement, interactive }),
+        hide: id => el.hideOverlay(id),
+        chapters: () => el.player?.getChapters?.() || [],
+      }, i => el.playItem(i));
+      const { groups } = watch;
+      if (groups.length > 1) el.addControl({ id: 'episodes', label: watch.group.info.ep ? 'Episodes' : 'In this folder', icon: icon('list'), placement: ['bar', 'menu'], before: ['settings', 'fullscreen'], shortcutHint: 'E', onSelect: extras.toggleList });
+      el.addControl({ id: 'copy-time', label: 'Copy link at this time', icon: icon('link'), placement: ['menu'], onSelect: () => { copyText(location.origin + detailUrl() + '&play=1&t=' + Math.floor(el.currentTime)); el.showOsd('Link copied'); } });
+      // Sleep timer: fades out and pauses.
+      let sleep;
+      const naps = [['off', 'Off'], ['15', '15 minutes'], ['30', '30 minutes'], ['45', '45 minutes'], ['60', '1 hour'], ['end', 'End of this video']];
+      let stopAtEnd = false;
+      el.addControl({
+        id: 'sleep', label: 'Sleep timer', icon: icon('moon'), placement: ['menu'], value: 'off', items: naps.map(([id, label]) => ({ id, label })),
+        onPick(id) {
+          clearTimeout(sleep);
+          stopAtEnd = id === 'end';
+          el.updateControl('sleep', { value: id });
+          if (+id) sleep = setTimeout(() => { el.pause(); el.updateControl('sleep', { value: 'off' }); el.showOsd('Sleep timer: paused'); }, id * 60000);
+          el.showOsd(id === 'off' ? 'Sleep timer off' : 'Sleep timer: ' + naps.find(n => n[0] === id)[1]);
+        },
+      });
+      onLeave(() => clearTimeout(sleep));
+      // Remember a quality picked in the menu, for the next video.
+      el.addEventListener('qualitychange', () => {
+        const src = el.currentSrc || el.src;
+        const f = watch?.group.files.find(v => linkOf(v) === src);
+        if (!f || f === watch.file) return; // also fires when a video opens
+        watch.file = f;
+        if (watch.group.files.length > 1) localStorage.setItem(QUALITY_KEY, qualityOf(f).height);
+      });
+      lookup(watch.group.info, watch.group.info.season).then(() => { if (mySeq === seq && watch) dress(); });
+
       // Previous and Next walk the videos in this folder without leaving fullscreen. Episodes follow on by themselves.
-      const all = (await siblings('video').catch(() => [])).filter(f => extOf(f) !== 'm3u8');
-      const at = all.findIndex(f => f.name === file.name);
-      if (mySeq !== seq || at < 0 || all.length < 2) return;
-      if (filmInfo(file.name).episode) el.setAttribute('autoadvance', '5');
-      el.playlist = all.map(f => ({ title: filmInfo(f.name).title, poster: thumbUrl(f) || undefined }));
-      el.playlistIndex = at;
+      if (groups.length < 2) return;
+      const place = groupIndex();
+      if (watch.group.info.ep) el.setAttribute('autoadvance', '4');
+      el.playlist = groups.map(g => ({ title: [g.info.title, g.info.label].filter(Boolean).join(' · '), poster: thumbUrl(g.files[0]) || undefined }));
+      el.playlistIndex = place;
       el.addEventListener('itemchange', async e => {
         e.preventDefault();
-        const f = all[e.detail.index];
-        if (!f || f.name === safeDecode(location.pathname.split('/').pop())) return;
-        if (PLAYER.remember_position !== false && !el.ended) savePos(posKey(), el.currentTime, el.duration);
+        const group = groups[e.detail.index];
+        if (!group || group === watch.group) return;
+        if (stopAtEnd && el.ended) { stopAtEnd = false; el.updateControl('sleep', { value: 'off' }); el.playlistIndex = groupIndex(); return; }
+        if (!el.ended) keepPosition(el.currentTime, el.duration);
         el.pause();
+        extras.reset();
+        const f = pickVersion(group.files);
         history.replaceState(history.state, '', f.href + '&play=1');
         route = parseRoute();
+        watch = { ...watch, file: f, group, d: known(group.info, group.info.season) };
         lastFile = { key: location.pathname, file: f, t: Date.now() };
         setTitle(f.name);
-        const more = await withTimeout(findSubtitles(f).then(vttTracks), 5000, []);
-        if (mySeq !== seq || lastFile.file !== f) return;
-        load(f, more, true);
+        const [more, d] = await Promise.all([withTimeout(findSubtitles(f).then(vttTracks), 5000, []), withTimeout(lookup(group.info, group.info.season), 1500, null)]);
+        if (mySeq !== seq || watch.group !== group) return;
+        watch.d = d;
+        load(more, true);
         el.playlistIndex = e.detail.index; // a new source drops the place in the list
         start(el); // clears the pause above, which would otherwise hold this one back too
       });
@@ -1211,9 +2004,9 @@ ${head}
       box.innerHTML = '<video id="vjs" class="video-js vjs-big-play-centered" controls preload="metadata"' + (poster ? ' poster="' + esc(poster) + '"' : '') + '><source src="' + esc(url) + '" type="' + (isHls ? 'application/x-mpegURL' : esc(type)) + '">' + trackTags(tracks) + '</video>';
       loadCss('https://vjs.zencdn.net/' + PLAYER.videojs_version + '/video-js.css');
       loadScript('https://vjs.zencdn.net/' + PLAYER.videojs_version + '/video.min.js').then(() => {
-        const v = window.videojs('vjs', { playbackRates: [0.5, 0.75, 1, 1.25, 1.5, 2], controlBar: { pictureInPictureToggle: true } });
+        const v = window.videojs('vjs', { playbackRates: [0.5, 0.75, 1, 1.25, 1.5, 2], controlBar: { pictureInPictureToggle: true, skipButtons: { backward: 10, forward: 10 } } });
         onLeave(() => v.dispose());
-        v.ready(() => { const el = v.tech(true).el(); rememberPosition(el); start(el); });
+        v.ready(() => { const el = v.tech(true).el(); rememberPosition(el); plainExtras(el); start(el); });
       });
     } else if (p === 'dplayer') {
       box.innerHTML = '<div id="dplayer"></div>';
@@ -1223,6 +2016,7 @@ ${head}
           video: { url, pic: poster, type: isHls ? 'hls' : 'auto' }, subtitle: tracks[0] ? { url: tracks[0].vtt, type: 'webvtt', fontSize: '24px' } : undefined });
         onLeave(() => dp.destroy());
         rememberPosition(dp.video);
+        plainExtras(dp.video);
         start(dp);
       });
     } else if (p === 'jwplayer') {
@@ -1233,10 +2027,12 @@ ${head}
     } else if (p === 'native') {
       box.innerHTML = videoTag('video', tracks);
       rememberPosition($('#video'));
+      plainExtras($('#video'));
       start($('#video'));
     } else {
       box.innerHTML = videoTag('plyr', tracks);
       rememberPosition($('#plyr'));
+      plainExtras($('#plyr'));
       start($('#plyr'));
       loadCss('https://cdn.plyr.io/' + PLAYER.plyr_io_version + '/plyr.css');
       loadScript('https://cdn.plyr.io/' + PLAYER.plyr_io_version + '/plyr.polyfilled.js')
@@ -1251,35 +2047,89 @@ ${head}
 
   async function previewAudio(box, file, url, mySeq) {
     const cover = UI.audioposter ? `<img src="${esc(UI.audioposter)}" alt="">` : icon('audio');
+    const button = (id, ic, label, extra = '') => `<button class="btn btn-ghost btn-icon ${extra}" type="button" id="${id}" title="${label}" aria-label="${label}">${icon(ic)}</button>`;
     box.innerHTML = `<div class="audio">
   <div class="audio-cover">${cover}</div>
   <div class="audio-main">
-    <div class="audio-name" id="audio-name">${esc(file.name)}</div>
-    <audio id="audio" controls preload="metadata" src="${esc(url)}"></audio>
+    <div class="audio-name" id="audio-name"></div>
+    <input class="range" id="audio-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Position">
+    <div class="audio-time"><span id="audio-now">0:00</span><span id="audio-len">0:00</span></div>
+    <div class="audio-btns">
+      <span class="audio-keys">${button('audio-prev', 'prev', 'Previous')}${button('audio-back', 'restart', 'Back 10 seconds')}${button('audio-play', 'play', 'Play', 'big')}${button('audio-fwd', 'restart', 'Forward 10 seconds', 'flip')}${button('audio-next', 'next', 'Next')}</span>
+      <span class="audio-more"><select id="audio-speed" class="pill" aria-label="Speed" title="Speed">${[0.5, 0.75, 1, 1.25, 1.5, 2].map(x => `<option value="${x}"${x === 1 ? ' selected' : ''}>${x}×</option>`).join('')}</select>${icon('volume')}<input class="range" id="audio-vol" type="range" min="0" max="1" step="0.02" value="1" aria-label="Volume"></span>
+    </div>
+    <p class="film-note" id="audio-error" hidden>This browser can't play this file. Download it to listen.</p>
+    <audio id="audio" preload="metadata" src="${esc(url)}"></audio>
   </div>
 </div><ol class="playlist" id="playlist" hidden></ol>`;
-    const audio = $('#audio');
-    let tracks = [];
-    try { tracks = await siblings('audio'); } catch (_) { return; }
-    if (mySeq !== seq || tracks.length < 2) return;
-    let cur = tracks.findIndex(t => t.name === file.name);
-    const list = $('#playlist');
+    const audio = $('#audio'), seek = $('#audio-seek'), vol = $('#audio-vol');
+    const nameOf = f => f.name.replace(/\.[^.]+$/, '');
+    let tracks = [file], cur = 0, dragging = false;
+    const fill = el => el.style.setProperty('--fill', ((el.value - el.min) / (el.max - el.min)) * 100 + '%');
+    const label = () => {
+      $('#audio-name').textContent = nameOf(tracks[cur]);
+      $('#audio-prev').disabled = !tracks[cur - 1];
+      $('#audio-next').disabled = !tracks[cur + 1];
+      if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: nameOf(tracks[cur]), album: segsHere().pop() || '' });
+    };
     const paint = () => {
-      list.innerHTML = tracks.map((t, i) => `<li class="${i === cur ? 'active' : ''}" data-i="${i}">${icon(i === cur ? 'play' : 'audio', 'sm')}<span>${esc(t.name)}</span><span class="muted">${esc(formatSize(t.size))}</span></li>`).join('');
+      $('#playlist').innerHTML = tracks.map((t, i) => `<li><button type="button" data-i="${i}"${i === cur ? ' aria-current="true"' : ''}>${icon(i === cur ? 'play' : 'audio', 'sm')}<span>${esc(nameOf(t))}</span><span class="muted">${esc(formatSize(t.size))}</span></button></li>`).join('');
     };
     const play = i => {
+      if (!tracks[i]) return;
       cur = i;
       audio.src = absLink(tracks[i].link);
-      $('#audio-name').textContent = tracks[i].name;
-      history.replaceState(null, '', tracks[i].href);
+      audio.playbackRate = +$('#audio-speed').value;
+      $('#audio-error').hidden = true;
+      history.replaceState(history.state, '', tracks[i].href);
       setTitle(tracks[i].name);
+      $('.viewer-head').innerHTML = viewerHead(tracks[i]);
+      $('.crumbs').outerHTML = fileCrumbs();
       audio.play().catch(() => {});
-      paint();
+      label(); paint();
     };
-    list.hidden = false;
-    paint();
-    list.addEventListener('click', e => { const li = e.target.closest('li'); if (li) play(+li.dataset.i); });
-    audio.addEventListener('ended', () => { if (cur < tracks.length - 1) play(cur + 1); });
+    const toggle = () => (audio.paused ? audio.play().catch(() => {}) : audio.pause());
+    const jump = s => { audio.currentTime = Math.min(Math.max(0, audio.currentTime + s), audio.duration || 0); };
+    const time = () => {
+      const t = audio.currentTime, d = isFinite(audio.duration) ? audio.duration : 0;
+      if (!dragging) { seek.value = d ? (t / d) * 1000 : 0; fill(seek); $('#audio-now').textContent = clock(t); }
+      $('#audio-len').textContent = clock(d);
+      seek.setAttribute('aria-valuetext', `${clock(t)} of ${clock(d)}`);
+    };
+    const state = () => { const b = $('#audio-play'); b.innerHTML = icon(audio.paused ? 'play' : 'pause'); b.title = audio.paused ? 'Play' : 'Pause'; b.setAttribute('aria-label', b.title); };
+    ['timeupdate', 'loadedmetadata', 'durationchange'].forEach(n => audio.addEventListener(n, () => { if (audio.isConnected) time(); }));
+    ['play', 'pause'].forEach(n => audio.addEventListener(n, () => { if (audio.isConnected) state(); }));
+    audio.addEventListener('ended', () => play(cur + 1));
+    audio.addEventListener('error', () => { if (audio.isConnected && audio.getAttribute('src')) $('#audio-error').hidden = false; });
+    seek.addEventListener('input', () => { dragging = true; fill(seek); $('#audio-now').textContent = clock((seek.value / 1000) * (audio.duration || 0)); });
+    seek.addEventListener('change', () => { dragging = false; if (audio.duration) audio.currentTime = (seek.value / 1000) * audio.duration; });
+    vol.value = localStorage.getItem('gdi-volume') ?? 1;
+    audio.volume = vol.value; fill(vol); fill(seek);
+    vol.addEventListener('input', () => { audio.volume = vol.value; fill(vol); localStorage.setItem('gdi-volume', vol.value); });
+    $('#audio-speed').addEventListener('change', e => { audio.playbackRate = +e.target.value; });
+    $('#audio-play').addEventListener('click', toggle);
+    $('#audio-prev').addEventListener('click', () => play(cur - 1));
+    $('#audio-next').addEventListener('click', () => play(cur + 1));
+    $('#audio-back').addEventListener('click', () => jump(-10));
+    $('#audio-fwd').addEventListener('click', () => jump(10));
+    const onKey = e => {
+      if (/INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement?.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const does = { ' ': toggle, k: toggle, ArrowLeft: () => jump(-10), ArrowRight: () => jump(10) }[e.key];
+      if (does) { e.preventDefault(); does(); }
+    };
+    document.addEventListener('keydown', onKey);
+    const media = { play: toggle, pause: toggle, previoustrack: () => play(cur - 1), nexttrack: () => play(cur + 1), seekbackward: () => jump(-10), seekforward: () => jump(10) };
+    const session = on => { if ('mediaSession' in navigator) for (const [k, fn] of Object.entries(media)) try { navigator.mediaSession.setActionHandler(k, on ? fn : null); } catch (_) { /* not supported here */ } };
+    session(true);
+    onLeave(() => { document.removeEventListener('keydown', onKey); session(false); audio.pause(); audio.removeAttribute('src'); });
+    label();
+    const list = await siblings('audio').catch(() => []);
+    if (mySeq !== seq || list.length < 2) return;
+    tracks = list;
+    cur = Math.max(0, tracks.findIndex(t => t.name === file.name));
+    label(); paint();
+    $('#playlist').hidden = false;
+    $('#playlist').addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (b) play(+b.dataset.i); });
   }
 
   async function previewImage(box, file, url, mySeq) {
@@ -1379,6 +2229,9 @@ ${head}
     seq++;
     while (cleanups.length) { try { cleanups.pop()(); } catch (_) { /* ignore */ } }
     route = parseRoute();
+    tiles = [];
+    near.disconnect();
+    rowWidth.disconnect();
     clearSelection();
     setProgress(false);
     updateChrome();
