@@ -1,4 +1,4 @@
-name = "mydrive" # your site becomes https://mydrive.<your-subdomain>.workers.dev
+name = "gdi" # your site becomes https://gdi.<your-subdomain>.workers.dev
 main = "dist/worker.js"
 compatibility_date = "2024-09-23"
 keep_vars = true # keep variables added in the Cloudflare dashboard when deploying again
