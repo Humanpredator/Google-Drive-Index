@@ -53,7 +53,7 @@ const OPTIONS = [
   { k: 'display_size', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show file sizes' },
   { k: 'display_time', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show modified dates' },
   { k: 'display_download', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Download buttons in lists' },
-  { k: 'allow_selecting_files', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Select files to copy links' },
+  { k: 'allow_selecting_files', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Select files to play, download or copy links' },
   { k: 'render_head_md', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show HEAD.md above folders' },
   { k: 'render_readme_md', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Show README.md below folders' },
   { k: 'fixed_header', t: 'ui', s: 'ui', type: 'bool', d: true, label: 'Sticky top bar' },

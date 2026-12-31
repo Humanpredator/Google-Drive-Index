@@ -11,6 +11,7 @@ A fast, serverless Google Drive directory listing that runs on **Cloudflare Work
 - **Film and series pages:** posters, artwork, IMDb rating, plot, cast, trailer and episode titles, found from the file names. No API key needed. See [Film details](#film-details).
 - **Home rows:** Continue watching, My list and Recently added
 - **Quality menu** when a folder holds the same film in several sizes. See [Video quality](#video-quality).
+- **Play all, download all, or select** files and folders, on the site or in VLC and other players. See [below](#play-download-or-select-many-files).
 - Search one drive or all drives
 - Full-window player: episode list, Up next, skip intro (when the file's chapters mark one), sleep timer, and film details while paused
 - Smooth seeking in every player: arrow keys or J and L jump 10 seconds, 0 to 9 jump to tenths of the video, and a double tap works on phones. New positions are read out by screen readers. Preview pictures show on the seek bar in Movi.
@@ -89,7 +90,7 @@ To update later, pull the new code and run `npm run deploy`. It keeps your setti
 
 The Worker's name is set in [`wrangler.toml`](wrangler.toml).
 
-**Which build is running?** The generator page, the first line of the generated code and your site's footer all show the version and a build number, such as `v3.2.1 (1a2b3c4)`. Matching numbers mean the same code. Settings don't affect the number.
+**Which build is running?** The generator page, the first line of the generated code and your site's footer all show the version and a build number, such as `v3.3.0 (1a2b3c4)`. Matching numbers mean the same code. Settings don't affect the number.
 
 ## Local development
 
@@ -167,6 +168,17 @@ The Worker reads the title, year, season and episode from the file or folder nam
 - **Good names give good matches:** `Inception (2010).mkv`, `Breaking.Bad.S01E02.mkv`, or folders like `Breaking Bad/Season 1`.
 - **Wrong or no match?** Open the video's **⋯** menu and choose **Wrong title?** or **Find film details**. That fixes it in your browser. To fix it for everyone, put the IMDb ID in the name: `Parasite {tt6751668}.mkv`.
 - **What is sent:** your Worker sends the title, year or IMDb ID to Cinemeta. Visitors' browsers load the pictures from `metahub.space` and trailers from YouTube, and trailers only when opened. Set `MOVIE_INFO` or `movie_info` to `false` to turn all of this off.
+
+### Play, download or select many files
+
+Every folder has these buttons:
+
+- **Play all** plays the videos one after another, in the order shown. A folder without videos plays its music.
+- **Play all in** makes one playlist file for VLC or another player. On iPhone and iPad it can also open Infuse with the first 50.
+- **Download all** starts the downloads one by one, or saves the links as a text file for a download manager. Use a download manager for many or very large files: it can continue after a break.
+- **Select** picks files and folders to play, open in a player, download or copy the links of. It also works in search results. `allow_selecting_files` turns it off.
+
+All of them include the folders inside, up to 300 folders at a time. Folders locked with a `.password` file are left out unless the visitor has unlocked them. A film with several versions is played once. At the top of a drive that has only folders, just **Select** is shown. Links in saved playlists and lists stop working after `file_link_expiry` days (7 by default).
 
 ### Open in another player
 

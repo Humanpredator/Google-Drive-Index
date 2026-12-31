@@ -113,7 +113,7 @@ const uiConfig = {
   "disable_player": false, // no in-page audio/video players
   "disable_video_download": false, // hide download buttons on video pages
   "disable_audio_download": false, // hide download buttons on audio pages
-  "allow_selecting_files": true, // checkboxes to copy many links at once
+  "allow_selecting_files": true, // select files and folders to play, download or copy together
   "second_domain_for_dl": false, // send downloads through domains_for_dl instead of this domain
   "poster": "", // default video poster URL
   "audioposter": "", // default audio cover URL

@@ -89,6 +89,7 @@
     list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
     logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    select: '<rect width="18" height="18" x="3" y="3" rx="3"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
     check: '<path d="M20 6 9 17l-5-5"/>',
     copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
@@ -198,6 +199,7 @@
     t.innerHTML = icon(type === 'error' ? 'alert' : 'check') + `<span>${esc(msg)}</span>`;
     box.appendChild(t);
     setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 250); }, ms);
+    return t;
   }
 
   // ---------------------------------------------------------------------------
@@ -319,8 +321,12 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
 </footer>
 <div class="selbar" id="selbar" hidden>
   <span id="sel-count"></span>
-  <button class="btn btn-sm" id="sel-copy">${icon('copy')}Copy links</button>
-  <button class="btn btn-sm btn-ghost btn-icon" id="sel-clear" title="Clear selection">${icon('x')}</button>
+  <button class="btn btn-sm btn-ghost" id="sel-all">Select all</button>
+  ${UI.disable_player ? '' : `<button class="btn btn-sm" data-bulk="play" title="Play">${icon('play')}<span>Play</span></button>`}
+  ${bulkMenu('up')}
+  <button class="btn btn-sm" data-bulk="download" title="Download">${icon('download')}<span>Download</span></button>
+  <button class="btn btn-sm" data-bulk="copy" title="Copy links">${icon('link')}<span>Copy links</span></button>
+  <button class="btn btn-sm btn-ghost btn-icon" id="sel-clear" title="Clear selection" aria-label="Clear selection">${icon('x')}</button>
 </div>`;
 
     $('#theme-btn').addEventListener('click', () => {
@@ -348,10 +354,8 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
       if (e.key === 'Escape' && !e.defaultPrevented) { $$('.menu.open').forEach(m => m.classList.remove('open')); if (typing) document.activeElement.blur(); clearSelection(); }
     });
 
-    $('#sel-copy').addEventListener('click', () => {
-      const links = Array.from(selection.values());
-      if (links.length) copyText(links.join('\n'), plural(links.length, 'link') + ' copied');
-    });
+    $('#sel-all').addEventListener('click', () => pickAll?.());
+    $('#selbar').addEventListener('click', e => { const b = e.target.closest('[data-bulk]'); if (b) bulk(b.dataset.bulk, [...selection.values()]); });
     $('#sel-clear').addEventListener('click', clearSelection);
 
     const scrolled = () => document.body.classList.toggle('scrolled', scrollY > 24);
@@ -391,24 +395,23 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
   }
 
   // ---------------------------------------------------------------------------
-  // Selection (copy many links)
+  // Selection: files and folders to play, download or copy together
   // ---------------------------------------------------------------------------
-  const selection = new Map(); // key -> absolute link
+  const selection = new Map(); // link or address -> item, with its address as `href`
+  let pickAll = null; // selects everything the current listing shows
+  let paintPicks = null; // marks what is selected in the current listing
+  const selecting = () => document.body.classList.contains('selecting');
   function updateSelbar() {
     const bar = $('#selbar');
     if (!bar) return;
-    bar.hidden = selection.size === 0;
-    $('#sel-count').textContent = plural(selection.size, 'file') + ' selected';
-    const all = $('#select-all');
-    if (all) {
-      const boxes = $$('.row-check');
-      all.checked = boxes.length > 0 && boxes.every(b => b.checked);
-      all.indeterminate = !all.checked && boxes.some(b => b.checked);
-    }
+    bar.hidden = selection.size === 0 && !selecting();
+    $('#sel-count').textContent = selection.size + ' selected';
+    $$('[data-bulk], [data-menu]', bar).forEach(b => { b.disabled = !selection.size; });
+    paintPicks?.();
   }
   function clearSelection() {
     selection.clear();
-    $$('.row-check').forEach(b => { b.checked = false; b.closest('.item')?.classList.remove('selected'); });
+    document.body.classList.remove('selecting');
     updateSelbar();
   }
 
@@ -755,6 +758,7 @@ ${head}
 <div id="hero"></div>
 <div id="rows"></div>
 <div id="head-md" class="markdown card" hidden></div>
+<div class="folder-acts" id="folder-acts" hidden></div>
 <div class="toolbar">
   <div class="filter">${icon('search', 'sm')}<input id="filter" type="search" placeholder="Filter this folder" autocomplete="off"></div>
   <div class="toolbar-right">
@@ -801,6 +805,58 @@ ${head}
 
     const itemsEl = $('#items');
     const listingEl = $('#listing');
+    const pickKey = f => f.link || opts.hrefFor(f);
+    const canPick = f => UI.allow_selecting_files && !!(f.mimeType === FOLDER ? opts.hrefFor(f) : f.link);
+    const withHref = f => ({ ...f, href: opts.hrefFor(f) });
+    const pick = (f, on) => { if (on) selection.set(pickKey(f), withHref(f)); else selection.delete(pickKey(f)); };
+    const boxes = () => $$('.item, a.tile, a.ep', itemsEl).filter(el => !el.parentElement.closest('.item'));
+    const itemOf = el => (el.classList.contains('item') ? view[+el.dataset.idx] : view.find(f => opts.hrefFor(f) === el.getAttribute('href')));
+    pickAll = async () => { await all(); boxes().forEach(el => { const f = itemOf(el); if (f && canPick(f)) pick(f, true); }); updateSelbar(); };
+    paintPicks = () => {
+      const on = selecting();
+      let some = false, every = true;
+      boxes().forEach(el => {
+        const f = itemOf(el);
+        if (!f || !canPick(f)) return;
+        const picked = selection.has(pickKey(f));
+        if (picked) some = true; else every = false;
+        el.classList.toggle('selected', picked);
+        const box = $('.row-check', el);
+        if (box) box.checked = picked;
+        else if (on) { el.setAttribute('role', 'checkbox'); el.setAttribute('aria-checked', picked); } else { el.removeAttribute('role'); el.removeAttribute('aria-checked'); }
+      });
+      const head = $('#select-all');
+      if (head) { head.checked = some && every; head.indeterminate = some && !every; }
+      const b = $('#folder-acts [data-select]');
+      if (b) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }
+    };
+    onLeave(() => { pickAll = paintPicks = null; });
+
+    // Play, open in a player or download everything here. A drive's top level with only folders in it is
+    // left out: that would be the whole drive, and folders can still be selected.
+    function drawActs() {
+      const box = $('#folder-acts');
+      const files = view.filter(f => f.mimeType !== FOLDER);
+      const whole = !opts.mixed && view.length > 0 && (files.length > 0 || route.fallback || route.path !== '/');
+      const media = whole && (files.some(playable) || files.length < view.length);
+      const html = `${media && !UI.disable_player ? `<button class="btn" type="button" data-bulk="play">${icon('play')}Play all</button>` : ''}${media ? bulkMenu() : ''}${whole && UI.display_download ? `<button class="btn" type="button" data-bulk="download">${icon('download')}Download all</button>` : ''}${UI.allow_selecting_files && view.some(canPick) ? `<button class="btn toggle" type="button" data-select aria-pressed="false">${icon('select')}Select</button>` : ''}`;
+      box.hidden = !html;
+      if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; } // keeps an open menu open
+    }
+    $('#folder-acts').addEventListener('click', async e => {
+      if (e.target.closest('[data-select]')) {
+        if (selecting()) return clearSelection();
+        document.body.classList.add('selecting');
+        return updateSelbar();
+      }
+      const b = e.target.closest('[data-bulk]');
+      if (!b) return;
+      await all();
+      if (mySeq === seq) bulk(b.dataset.bulk, view.map(withHref));
+    });
+    async function all() {
+      while (!state.done && mySeq === seq) { if (loading) await sleep(100); else await loadMore(); }
+    }
 
     function sorted() {
       const { by, dir } = pref.sort;
@@ -835,8 +891,8 @@ ${head}
       const href = opts.hrefFor(f);
       const link = f.link ? absLink(f.link) : '';
       const gd = GDOC[f.mimeType];
-      const selectable = UI.allow_selecting_files && !isFolder && link;
-      const checked = selectable && selection.has(link);
+      const selectable = canPick(f);
+      const checked = selectable && selection.has(pickKey(f));
       const size = !isFolder && UI.display_size ? formatSize(f.size) : '';
       const date = UI.display_time ? formatDate(f.modifiedTime) : '';
       const acts = isFolder ? '' : `
@@ -845,7 +901,7 @@ ${head}
           ? `<a class="btn btn-ghost btn-icon act" href="${esc(link)}&fmt=${gd.formats[0]}" title="Export as ${gd.formats[0].toUpperCase()}" download>${icon('download')}</a>`
           : `<a class="btn btn-ghost btn-icon act" href="${esc(link)}" title="Download" download>${icon('download')}</a>`) : ''}`;
       const nameAttrs = href ? `href="${esc(href)}"` : `href="#" data-open="1"`;
-      const check = selectable ? `<input type="checkbox" class="check row-check" data-link="${esc(link)}"${checked ? ' checked' : ''} aria-label="Select ${esc(f.name)}">` : '<span class="check-gap"></span>';
+      const check = selectable ? `<input type="checkbox" class="check row-check"${checked ? ' checked' : ''} aria-label="Select ${esc(f.name)}">` : '<span class="check-gap"></span>';
 
       const kind = kindOf(f);
       const thumb = kind === 'image' || kind === 'video' ? picture(thumbUrl(f)) : '';
@@ -892,6 +948,7 @@ ${head}
         })).join('') + '</div>';
       }
       const list = files => files.map(f => itemHtml(f, at.get(f))).join('');
+      if (about.kind === 'season') folders.push(...filmFolders); // not part of the season, so listed beside it
       if (folders.length) main = `<div class="folder-grid">${list(folders)}</div>` + main;
       if (others.length) { mode = 'list'; main += `<h2 class="other-files">Other files</h2>${list(others)}`; mode = 'poster'; }
       return main;
@@ -951,6 +1008,7 @@ ${head}
       if (files) parts.push(plural(files, 'file'));
       if (UI.display_size && bytes) parts.push(formatSize(bytes));
       $('#count').textContent = parts.join(' · ') + (state.done ? '' : ' …');
+      drawActs();
       updateSelbar();
     }
 
@@ -1010,18 +1068,21 @@ ${head}
 
     listingEl.addEventListener('change', e => {
       if (e.target.id === 'select-all') {
-        $$('.row-check', listingEl).forEach(b => {
-          b.checked = e.target.checked;
-          b.closest('.item').classList.toggle('selected', b.checked);
-          if (b.checked) selection.set(b.dataset.link, b.dataset.link); else selection.delete(b.dataset.link);
-        });
-        updateSelbar();
+        if (e.target.checked) pickAll(); else { view.forEach(f => pick(f, false)); updateSelbar(); }
       } else if (e.target.classList.contains('row-check')) {
-        const b = e.target;
-        b.closest('.item').classList.toggle('selected', b.checked);
-        if (b.checked) selection.set(b.dataset.link, b.dataset.link); else selection.delete(b.dataset.link);
+        pick(itemOf(e.target.closest('.item')), e.target.checked);
         updateSelbar();
       }
+    });
+    // While selecting, a click anywhere on an item selects it.
+    itemsEl.addEventListener('click', e => {
+      if (!selecting() || e.target.closest('.row-check, [data-act], [download]')) return;
+      const el = e.target.closest('.item, a.tile, a.ep');
+      const f = el && itemOf(el);
+      if (!f) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (canPick(f)) { pick(f, !selection.has(pickKey(f))); updateSelbar(); }
     });
     listingEl.addEventListener('click', e => {
       const itemEl = e.target.closest('.item');
@@ -1247,17 +1308,20 @@ ${head}
           }).join('')}
           <hr class="menu-sep"><button class="menu-item" type="button" data-stream="${esc(url)}"><span>Copy stream link</span></button></div></div>`;
 
-  function savePlaylist(kind, url, name) {
-    const title = name.replace(/[\r\n]+/g, ' ');
+  function savePlaylist(kind, tracks, name) {
+    const list = tracks.map(t => ({ url: t.url, title: t.name.replace(/[\r\n]+/g, ' ') }));
     const text = kind === 'xspf'
-      ? `<?xml version="1.0" encoding="UTF-8"?>\n<playlist version="1" xmlns="http://xspf.org/ns/0/"><trackList><track><location>${esc(url)}</location><title>${esc(title)}</title></track></trackList></playlist>\n`
-      : `#EXTM3U\n#EXTINF:-1,${title}\n${url}\n`;
+      ? `<?xml version="1.0" encoding="UTF-8"?>\n<playlist version="1" xmlns="http://xspf.org/ns/0/"><trackList>${list.map(t => `<track><location>${esc(t.url)}</location><title>${esc(t.title)}</title></track>`).join('\n')}</trackList></playlist>\n`
+      : `#EXTM3U\n${list.map(t => `#EXTINF:-1,${t.title}\n${t.url}\n`).join('')}`;
+    saveText(`${name}.${kind}`, text, kind === 'xspf' ? 'application/xspf+xml' : 'application/vnd.apple.mpegurl');
+    toast(`Open the downloaded file to play it${kind === 'xspf' ? ' in VLC' : ''}`, 'ok', 5000);
+  }
+  function saveText(name, text, type = 'text/plain') {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], { type: kind === 'xspf' ? 'application/xspf+xml' : 'application/vnd.apple.mpegurl' }));
-    a.download = `${title.replace(/\.[^.]+$/, '')}.${kind}`;
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name.replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim();
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    toast(`Open the downloaded file to play it${kind === 'xspf' ? ' in VLC' : ''}`, 'ok', 5000);
   }
   // A link to an app that isn't installed does nothing at all, so say so if the page never loses focus.
   function checkOpened(app) {
@@ -1271,10 +1335,117 @@ ${head}
     const item = e.target.closest?.('[data-playlist], [data-app], [data-stream]');
     if (!item) return;
     const { playlist, url, name, app, stream } = item.dataset;
-    if (playlist) savePlaylist(playlist, url, name);
+    if (playlist) savePlaylist(playlist, [{ url, name }], name.replace(/\.[^.]+$/, ''));
     else if (stream) copyText(stream, 'Stream link copied');
     else checkOpened(app);
   });
+  // ---- Many files at once: a folder, or what is selected ----
+  const playable = f => (kindOf(f) === 'video' && extOf(f) !== 'm3u8') || kindOf(f) === 'audio';
+  const mayDownload = f => f.link && !(kindOf(f) === 'video' && UI.disable_video_download) && !(kindOf(f) === 'audio' && UI.disable_audio_download);
+  function bulkMenu(up) {
+    if (UI.disable_video_download && UI.disable_audio_download) return '';
+    const items = {
+      android: [['m3u8', 'Playlist file', 'VLC, MX Player, mpv']],
+      ios: [['infuse', 'Infuse', ''], ['m3u8', 'Playlist file', 'VLC']],
+    }[DEVICE] || [['xspf', 'VLC', 'Playlist file'], ['m3u8', 'Other player', 'Playlist file']];
+    return `<div class="menu"><button class="btn${up ? ' btn-sm' : ''}" type="button" data-menu title="Play all in another player">${icon('external')}<span>${up ? 'Open in' : 'Play all in'}</span>${icon('down', 'sm')}</button><div class="menu-pop${up ? ' up' : ''}">${items.map(([id, label, note]) => `<button class="menu-item" type="button" data-bulk="${id}"><span>${label}</span>${note ? `<small>${note}</small>` : ''}</button>`).join('')}</div></div>`;
+  }
+
+  // The files among `items` and in their folders, at any depth: a folder's own files first, then its subfolders.
+  const MAX_FOLDERS = 300;
+  async function expand(items) {
+    const mySeq = seq;
+    const found = { files: [], folders: 0, locked: 0, failed: 0, cut: false };
+    let free = 5; // folders read at the same time
+    const waiting = [];
+    const read = async f => {
+      if (++found.folders > MAX_FOLDERS || mySeq !== seq) { found.cut = true; return []; }
+      if (free) free--; else await new Promise(go => waiting.push(go));
+      try { return await folderItems(f.href); } catch (err) { if (err.locked) found.locked++; else found.failed++; return []; } finally { if (waiting.length) waiting.shift()(); else free++; }
+    };
+    const walk = async list => {
+      const inside = await Promise.all(list.filter(f => f.mimeType === FOLDER).map(async f => walk(await read(f))));
+      return list.filter(f => f.mimeType !== FOLDER).concat(...inside);
+    };
+    found.files = await walk(items);
+    return found;
+  }
+
+  let queue = null; // what "Play all" plays: { kind, items }
+  const queued = kind => (queue?.kind === kind && queue.items.some(f => keyOf(f.href) === keyOf(location.pathname + location.search)) ? queue.items : null);
+  let working = false;
+  async function bulk(does, items) {
+    if (working || !items.length) return;
+    working = true;
+    const mySeq = seq;
+    const deep = items.some(f => f.mimeType === FOLDER);
+    if (deep) { setProgress(true); toast('Looking through the folders…'); }
+    const found = await expand(items).finally(() => { working = false; if (mySeq === seq) setProgress(false); });
+    if (mySeq !== seq) return;
+    const { files } = found;
+    const name = route.page === 'list' && !route.fallback ? segsList().pop() || DRIVES[route.drive] : 'Playlist';
+    const missed = [found.locked ? plural(found.locked, 'locked folder') + ' left out' : '', found.failed ? plural(found.failed, 'folder') + ' could not be read' : '', found.cut ? `Only the first ${MAX_FOLDERS} folders are included` : ''].filter(Boolean).join('. ');
+
+    if (does === 'download') {
+      const list = files.filter(mayDownload);
+      return list.length ? downloadMany(list, missed, name) : toast('Nothing to download here', 'error');
+    }
+    if (does === 'copy') {
+      const links = files.filter(f => f.link).map(f => absLink(f.link));
+      return links.length ? copyText(links.join('\n'), plural(links.length, 'link') + ' copied') : toast('No files here', 'error');
+    }
+
+    // One version of each film, in the order shown.
+    const best = new Set(groupFilms(files.filter(f => kindOf(f) === 'video' && playable(f)), f => pathSegs(f.href || '')).map(g => pickVersion(g.files)));
+    const list = files.filter(f => best.has(f) || kindOf(f) === 'audio');
+    if (does === 'play') {
+      const kind = list.some(f => f.href && best.has(f)) ? 'video' : 'audio';
+      const play = files.filter(f => f.href && playable(f) && kindOf(f) === kind); // all versions, for the quality menu
+      const first = list.find(f => f.href && kindOf(f) === kind);
+      if (!first) return toast('No videos or music here', 'error');
+      if (missed) toast(missed, 'error', 5000);
+      queue = { kind, items: play, start: true };
+      if (!route.fallback) lastFile = { key: keyOf(first.href), file: first, t: Date.now() };
+      return navigate(first.href + (kind === 'video' ? '&play=1' : ''));
+    }
+    const tracks = list.filter(mayDownload).map(f => ({ url: absLink(f.link), name: f.name }));
+    if (!tracks.length) return toast('No videos or music here', 'error');
+    if (does === 'infuse') {
+      checkOpened('Infuse');
+      location.href = 'infuse://x-callback-url/play?' + tracks.slice(0, 50).map(t => `url=${encodeURIComponent(t.url)}&filename=${encodeURIComponent(t.name)}`).join('&');
+    } else savePlaylist(does, tracks, name);
+    if (missed) toast(missed, 'error', 5000);
+  }
+
+  function downloadMany(files, missed, name) {
+    const url = f => absLink(f.link) + (GDOC[f.mimeType] ? '&fmt=' + GDOC[f.mimeType].formats[0] : '');
+    const start = f => {
+      const same = new URL(url(f)).origin === location.origin;
+      const el = document.createElement(same ? 'a' : 'iframe');
+      if (same) { el.href = url(f); el.download = ''; } else { el.hidden = true; el.src = url(f); }
+      document.body.appendChild(el);
+      if (same) { el.click(); el.remove(); } else setTimeout(() => el.remove(), 60000);
+    };
+    if (files.length === 1) return start(files[0]);
+    const bytes = files.reduce((n, f) => n + (+f.size || 0), 0);
+    const m = modal(`<h2>Download ${files.length.toLocaleString()} files?</h2>
+      <p>${esc([bytes ? formatSize(bytes) + ' in total' : '', missed].filter(Boolean).join('. '))}</p>
+      <p class="muted">Your browser may ask you to allow several downloads. All files are saved in one folder.</p>
+      <div class="modal-acts"><button class="btn btn-primary" type="button" data-go>${icon('download')}Download files</button><button class="btn" type="button" data-links>${icon('text')}Save links as a file</button></div>
+      <p class="film-note">For many or very large files, save the links and add them to a download manager such as IDM, JDownloader, aria2 or 1DM. It can continue after a break.</p>`, 'ask');
+    m.addEventListener('click', async e => {
+      if (e.target.closest('[data-links]')) { m.close(); saveText(name + ' links.txt', files.map(url).join('\n') + '\n'); toast('Add the file to your download manager', 'ok', 5000); }
+      if (!e.target.closest('[data-go]')) return;
+      m.close();
+      const note = toast(`Starting ${files.length} downloads. Keep this page open`, 'ok', files.length * 1000 + 1500);
+      for (let i = 0; i < files.length; i++) {
+        start(files[i]);
+        $('span', note).textContent = i + 1 < files.length ? `Started ${i + 1} of ${files.length} downloads. Keep this page open` : 'All downloads started';
+        if (i + 1 < files.length) await sleep(1000); // browsers drop downloads that start together
+      }
+    });
+  }
+  const segsList = () => (route.path || '').split('/').filter(Boolean).map(safeDecode);
   const detailUrl = () => location.pathname + (route.fallback ? `?id=${encodeURIComponent(route.id)}&a=view` : '?a=view');
 
   const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -1501,12 +1672,13 @@ ${head}
       box.remove();
       watch = null;
     });
-    const all = await withTimeout(siblings('video'), 5000, []);
+    const list = queued('video');
+    const all = list || await withTimeout(siblings('video'), 5000, []);
     if (mySeq !== seq) return;
-    const groups = groupFilms(all.filter(f => extOf(f) !== 'm3u8'), segsHere);
-    let group = groups.find(g => g.files.some(f => f.name === file.name));
+    const groups = groupFilms(all.filter(f => extOf(f) !== 'm3u8'), list ? f => pathSegs(f.href) : segsHere);
+    let group = groups.find(g => g.files.some(f => (list ? keyOf(f.href) === keyOf(location.pathname + location.search) : f.name === file.name)));
     if (!group) { group = { info, files: [file] }; groups.length = 0; groups.push(group); }
-    watch = { file, group, groups, d: known(info, info.season) };
+    watch = { file, group, groups, all: !!list, d: known(info, info.season) };
     lookup(info, info.season).then(d => { if (watch?.group === group) watch.d = d; });
     const stage = $('#preview');
     previewVideo(stage, file, absLink(file.link), mySeq).catch(err => { if (mySeq === seq) stage.innerHTML = errorState(err); });
@@ -1527,7 +1699,7 @@ ${head}
     let sayTimer;
     const sayTime = () => { clearTimeout(sayTimer); sayTimer = setTimeout(() => { live.textContent = `${clock(video.currentTime)} of ${clock(video.duration || 0)}`; }, 700); };
     const next = () => watch.groups[groupIndex() + 1];
-    const follow = () => { const n = next(); return watch.group.info.ep && n?.info.ep ? n : null; }; // episodes follow on, films don't
+    const follow = () => { const n = next(); return watch.all || (watch.group.info.ep && n?.info.ep) ? n : null; }; // episodes follow on; films only with "Play all"
     const pic = (g, d) => headline(g.info, d).image || thumbUrl(g.files[0]);
     let open = '', hidden = null, stillTimer;
     const hide = id => { surface.hide(id); if (open === id) open = ''; };
@@ -1538,7 +1710,7 @@ ${head}
       hide('still');
       const d = watch.d;
       const now = groupIndex();
-      const el = panel(`<div class="gp-shade" data-x></div><aside class="gp-side" role="dialog" aria-label="Videos in this folder"><header>${watch.group.info.ep ? 'Season ' + watch.group.info.season : 'In this folder'}<button data-x aria-label="Close">${icon('x')}</button></header><div class="gp-list">${watch.groups.map((g, i) => {
+      const el = panel(`<div class="gp-shade" data-x></div><aside class="gp-side" role="dialog" aria-label="Videos in this folder"><header>${watch.all ? 'Playing all' : watch.group.info.ep ? 'Season ' + watch.group.info.season : 'In this folder'}<button data-x aria-label="Close">${icon('x')}</button></header><div class="gp-list">${watch.groups.map((g, i) => {
         const h = headline(g.info, plain(g.info.title) === plain(watch.group.info.title) ? d : known(g.info, g.info.season));
         const at = posOf(keyOf(g.files[0].href || ''));
         return `<button class="gp-item" data-i="${i}" aria-current="${i === now}"><span class="gp-pic">${icon('film')}${picture(h.image && g.info.ep ? h.image : thumbUrl(g.files[0]) || h.image)}${at?.d ? `<i style="width:${(at.t / at.d) * 100}%"></i>` : ''}</span><span><b>${esc(g.info.ep ? h.sub.replace(/^S\d+ E(\d+)( · )?/, (m, n, dot) => (dot ? n + '. ' : 'Episode ' + n)) : h.title)}</b><small>${esc([runtime(minutesOf(g.files[0])), g.files.map(f => qualityOf(f).label).filter(Boolean).join(', '), i === now ? 'Playing' : ''].filter(Boolean).join(' · '))}</small></span></button>`;
@@ -1661,26 +1833,36 @@ ${head}
     else box.innerHTML = emptyState(kind === 'file' ? 'file' : kind, 'No preview available', kind === 'audio' && UI.disable_audio_download ? '' : 'Download the file to open it.');
   }
 
+  // Everything in one folder, given its address.
+  async function folderItems(href) {
+    const id = href.startsWith('/fallback') && new URLSearchParams(href.split('?')[1]).get('id');
+    const key = id ? 'fb:' + id : 'p:' + href;
+    const cached = fresh(key);
+    const at = f => ({ ...f, href: id ? `/fallback?id=${encodeURIComponent(f.id)}${f.mimeType === FOLDER ? '' : '&a=view'}` : href + encodeURIComponent(f.name) + (f.mimeType === FOLDER ? '/' : '?a=view') });
+    const byName = list => list.map(at).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (cached?.done) return byName(cached.items);
+    const items = [];
+    let token = null, index = 0;
+    for (let i = 0; i < 20; i++) {
+      const page = { page_token: token, page_index: index };
+      const res = id ? await post('/0:fallback', { ...page, id, type: 'folder', password: sessionStorage.getItem(pwKey(id)) || '' }) : await post(href, { ...page, password: savedPassword(href) });
+      if (res?.error?.code === 401) throw Object.assign(new Error('Password needed'), { locked: true });
+      items.push(...(res?.data?.files || []));
+      token = res.nextPageToken; index = (res.curPageIndex || 0) + 1;
+      if (!token) break;
+    }
+    listCache.set(key, { items, next: token || null, index, done: !token, t: Date.now() });
+    return byName(items);
+  }
+
   // Siblings of the current file (for galleries, playlists and subtitles), from the parent folder.
   // `kind` is a kindOf() value or a filter function.
   async function siblings(kind) {
     if (route.fallback) return [];
     const parent = location.pathname.replace(/[^/]*$/, '');
-    let c = fresh('p:' + parent);
-    if (!c || !c.done) {
-      const items = [];
-      let token = null, index = 0;
-      for (let i = 0; i < 10; i++) {
-        const res = await post(parent, { page_token: token, page_index: index, password: savedPassword(parent) });
-        items.push(...(res?.data?.files || []));
-        token = res.nextPageToken; index = (res.curPageIndex || 0) + 1;
-        if (!token) break;
-      }
-      c = { items };
-      listCache.set('p:' + parent, { items, next: null, index, done: true, t: Date.now() });
-    }
+    const items = await folderItems(parent);
     const keep = typeof kind === 'function' ? kind : f => kindOf(f) === kind;
-    return c.items.filter(keep).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+    return items.filter(keep).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
       .map(f => ({ ...f, href: parent + encodeURIComponent(f.name) + '?a=view' }));
   }
 
@@ -1992,7 +2174,7 @@ ${head}
         chapters: () => el.player?.getChapters?.() || [],
       }, i => el.playItem(i));
       const { groups } = watch;
-      if (groups.length > 1) el.addControl({ id: 'episodes', label: watch.group.info.ep ? 'Episodes' : 'In this folder', icon: icon('list'), placement: ['bar', 'menu'], before: ['settings', 'fullscreen'], shortcutHint: 'E', onSelect: extras.toggleList });
+      if (groups.length > 1) el.addControl({ id: 'episodes', label: watch.all ? 'Playing all' : watch.group.info.ep ? 'Episodes' : 'In this folder', icon: icon('list'), placement: ['bar', 'menu'], before: ['settings', 'fullscreen'], shortcutHint: 'E', onSelect: extras.toggleList });
       el.addControl({ id: 'copy-time', label: 'Copy link at this time', icon: icon('link'), placement: ['menu'], onSelect: () => { copyText(location.origin + detailUrl() + '&play=1&t=' + Math.floor(el.currentTime)); el.showOsd('Link copied'); } });
       // Sleep timer: fades out and pauses.
       let sleep;
@@ -2022,7 +2204,7 @@ ${head}
       // Previous and Next walk the videos in this folder without leaving fullscreen. Episodes follow on by themselves.
       if (groups.length < 2) return;
       const place = groupIndex();
-      if (watch.group.info.ep) el.setAttribute('autoadvance', '4');
+      if (watch.all || watch.group.info.ep) el.setAttribute('autoadvance', '4');
       el.playlist = groups.map(g => ({ title: [g.info.title, g.info.label].filter(Boolean).join(' · '), poster: thumbUrl(g.files[0]) || undefined }));
       el.playlistIndex = place;
       el.addEventListener('itemchange', async e => {
@@ -2169,10 +2351,12 @@ ${head}
     session(true);
     onLeave(() => { document.removeEventListener('keydown', onKey); session(false); audio.pause(); audio.removeAttribute('src'); });
     label();
-    const list = await siblings('audio').catch(() => []);
+    const mine = queued('audio');
+    if (mine && queue.start) { queue.start = false; audio.play().catch(() => {}); }
+    const list = mine || await siblings('audio').catch(() => []);
     if (mySeq !== seq || list.length < 2) return;
     tracks = list;
-    cur = Math.max(0, tracks.findIndex(t => t.name === file.name));
+    cur = Math.max(0, tracks.findIndex(t => (mine ? keyOf(t.href) === keyOf(location.pathname + location.search) : t.name === file.name)));
     label(); paint();
     $('#playlist').hidden = false;
     $('#playlist').addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (b) play(+b.dataset.i); });
@@ -2275,6 +2459,7 @@ ${head}
     seq++;
     while (cleanups.length) { try { cleanups.pop()(); } catch (_) { /* ignore */ } }
     route = parseRoute();
+    if (route.page !== 'file' || (queue?.kind === 'video' && !route.play)) queue = null;
     tiles = [];
     near.disconnect();
     rowWidth.disconnect();
