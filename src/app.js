@@ -460,8 +460,27 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
   const LANGUAGE_END = /(\S)\s+(tamil|telugu|hindi|malayalam|kannada|bengali|marathi|punjabi|korean|japanese|dual audio|multi audio|multi|dubbed)$/i;
   const plain = s => s.normalize('NFKD').replace(/[\u0300-\u036f'’.]/g, '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 
-  function filmInfo(name, folder) {
+  // Episodes that aren't written as S01E02: "S2 - 05", "Ep 05" and, where `place` is a series, " - 688 [", "05. Title"
+  // and "Show 05 1080p". Numbers of specials ("OVA - 01") are not episodes.
+  const EXTRA = /(?:^|[^a-z])(?:ovas?|oads?|onas?|specials?|sp|movies?|films?|extras?|samples?|nc(?:op|ed))(?![a-z])/i;
+  const NOT_MORE = '(?:v\\d)?(?![\\dp]|\\.\\d| ?(?:bit|[kmg]b))'; // 05 or 05v2, but not 1080p, 5.1 or 10bit
+  const EPISODE_WORD = new RegExp('(?:^|[^a-z0-9])(?:(?:episode|ep)[ ._-]*(\\d{1,4})|E(\\d{2,3}))' + NOT_MORE, 'i');
+  const SEASON_DASH = new RegExp('(?:^|[^a-z0-9])(?:season[ ._-]*|S)\\d{1,2}[ .]*[-–][ .]*(\\d{1,3})' + NOT_MORE, 'i');
+  const DASH = new RegExp('(?:^|[\\s)!])[-–] ?(\\d{2,3}|1[0-7]\\d\\d)' + NOT_MORE + '(?=$|[\\s([-])', 'i');
+  const FIRST = /^(\d{1,3})(?:v\d)?(?:\. |\s*[-–] |$)/;
+  const LAST = /\s(\d{2,3})(?:v\d)?\s*$/;
+  function looseEpisode(s, tagsAt, place) {
+    const m = s.match(EPISODE_WORD) || s.match(SEASON_DASH) || (place?.series && (s.match(FIRST) || s.match(DASH) || (place.season && tagsAt < s.length && s.slice(0, tagsAt).replace(/[ ([]+(?:BD)?[ ([]*$/i, '').match(LAST)))) || null;
+    if (!m) return null;
+    const after = m.index + m[0].length;
+    if (EXTRA.test(s.slice(0, m.index)) || /^\s*(?:ova|oad|special)\b/i.test(s.slice(after))) return null;
+    return { index: m.index, after, n: +(m[1] || m[2]) };
+  }
+
+  const cleanSub = t => t.replace(/\[.*|[ (]*\b(?:BD|Dual[ .-]?Audio|Multi[ .-]?Subs?|Eng(?:lish)?[ .-]?Subs?)\b.*/i, '');
+  function filmInfo(name, folder, place) {
     let s = folder ? name : name.replace(/\.[a-z0-9]{2,5}$/i, '');
+    s = s.replace(/_/g, /\s/.test(s) ? ' ' : '.');
     const imdb = (s.match(IMDB) || [])[1] || '';
     if (imdb) s = s.replace(IMDB, ' ').trim();
     for (let i = 0; i < 2; i++) s = s.replace(/^\s*(?:\[[^\]]*\]|@\S+|www\.\S+)\s*[-–_]*\s*/i, '') || s;
@@ -471,22 +490,29 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
     let end = found.length ? found[0].index : s.length;
     const ep = folder ? null : s.match(EPISODE);
     const part = ep ? null : s.match(SEASON);
+    const loose = folder || ep ? null : looseEpisode(s, end, place);
     // A year, but not the start of a date such as 2024-05-17.
     const years = [...s.slice(0, end).matchAll(/(?<![\dp])(?:19|20)\d{2}(?![\dp]|[-._ ]\d\d[-._ ]\d\d)/g)].filter(m => m.index > 0);
     const year = years.length ? years[years.length - 1] : null;
     let sub = '';
     if (ep) {
       const after = ep.index + ep[0].length;
-      sub = end > after ? tidy(s.slice(after, end)) : '';
+      sub = end > after ? tidy(cleanSub(s.slice(after, end))) : '';
       end = Math.min(end, ep.index);
     }
-    if (part && part.index > 0) end = Math.min(end, part.index);
+    if (loose) {
+      sub = end > loose.after ? tidy(cleanSub(s.slice(loose.after, end))) : '';
+      end = Math.min(end, loose.index);
+    }
+    if (part && (part.index > 0 || loose)) end = Math.min(end, part.index);
     if (year) end = Math.min(end, year.index);
     const own = tidy(s.slice(0, end)).replace(LANGUAGE_END, '$1');
+    // Any other number after the title ("Film (2015) - 04"): not another quality of the same film.
+    const rest = ep || loose ? '' : (s.slice(year && year.index === end ? end + 4 : end).replace(TAGS, ' ').replace(/\[[0-9a-f]{8}\]|\d+ ?x ?\d+/gi, ' ').match(/(?<![a-z0-9.+])\d{1,3}(?![a-z0-9]|\.\d|[ -]?(?:bit|[kmg]b|fps|ch\b))/gi) || []).concat(s.slice(end).match(/\b(?:NC)?(?:OP|ED)\b/) || []).join();
     const disc = (s.slice(end).match(/\b(?:cd|disc|disk|part|pt)[ ._-]?(\d)\b/i) || [])[1] || '';
     return {
       title: own || tidy(s) || name, named: !!own, year: year ? year[0] : '', imdb, tags, sub, disc,
-      season: ep ? +(ep[1] || ep[3]) : part ? +part[1] : 0, ep: ep ? +(ep[2] || ep[4]) : 0, type: ep || part ? 'series' : 'movie',
+      season: ep ? +(ep[1] || ep[3]) : part ? +part[1] : loose ? place?.season || 1 : 0, ep: ep ? +(ep[2] || ep[4]) : loose ? loose.n : 0, type: ep || part || loose ? 'series' : 'movie', rest,
     };
   }
 
@@ -497,7 +523,10 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
     const memo = segs.join('/') + '/' + f.name;
     if (filmMemo.has(memo)) return filmMemo.get(memo);
     const folder = f.mimeType === FOLDER;
-    const i = filmInfo(f.name, folder);
+    const season = +(segs.map(n => (n.replace(/_/g, ' ').match(SEASON) || [])[1]).filter(Boolean).pop() || 0);
+    const series = !segs.slice(-2).some(n => EXTRA.test(n)) && (!!season || segs.some(n => TV_DIR.test(n) && !FILM_DIR.test(n)));
+    const i = filmInfo(f.name, folder, { series, season });
+    i.dirSeason = season;
     const near = segs.slice(-2).join(' / ');
     const seasonDir = ((segs[segs.length - 1] || '').match(SEASON_FOLDER) || [])[1];
     const upName = segs.slice().reverse().find(n => !SEASON_FOLDER.test(n)) || '';
@@ -517,30 +546,48 @@ ${UI.show_quota ? '<div class="container"><div class="quota" id="quota" hidden><
     else i.film = !!(i.imdb || i.ep || i.year || i.tags.length || FILM_DIR.test(near) || (f.videoMediaMetadata?.durationMillis || 0) > 36e5);
     i.label = i.ep ? `S${i.season} E${i.ep}` : '';
     // Files that are the same film or episode in another quality share this.
-    i.same = i.film && !folder && (i.year || i.ep || i.tags.length) ? [i.type, plain(i.title), i.ep ? '' : i.year, i.season, i.ep, i.disc].join('|') : '';
+    // An episode whose number isn't known is never "the same", or a whole season would look like one film.
+    i.same = i.film && !folder && (i.ep || (i.type === 'movie' && (i.year || i.tags.length))) ? [i.type, plain(i.title), i.year, i.season, i.ep, i.disc, i.rest].join('|') : '';
     filmMemo.set(memo, i);
     return i;
   }
   const pathSegs = path => path.replace(/^\/\d+:/, '').split('/').slice(1, -1).map(safeDecode); // folders a path goes through
 
   // 1080p, 720p… from the name, or from the picture size Google Drive reports. Width decides, as films are often cropped.
+  // Failing both, from the folder ("Show S01 1080p/01. Pilot.mkv").
+  const QUALITY = /(?<![a-z0-9])(2160|1440|1080|720|480|360)p(?![a-z0-9])/i;
+  const folderQuality = new WeakMap();
   function qualityOf(f) {
-    const tag = (f.name.match(/\b(2160|1440|1080|720|480|360)p\b/i) || [])[1] || (/\b(4K|UHD)\b/i.test(f.name) ? 2160 : 0);
+    const tag = (f.name.match(QUALITY) || [])[1] || (/\b(4K|UHD)\b/i.test(f.name) ? 2160 : 0);
     const { width: w = 0, height: h = 0 } = f.videoMediaMetadata || {};
-    const height = +tag || (!w ? 0 : (([[3200, 2160], [2200, 1440], [1700, 1080], [1100, 720], [800, 480]].find(([min]) => Math.max(w, h) >= min) || [0, Math.min(w, h)])[1]));
+    const height = +tag || (!w ? folderQuality.get(f) || 0 : (([[3200, 2160], [2200, 1440], [1700, 1080], [1100, 720], [800, 480]].find(([min]) => Math.max(w, h) >= min) || [0, Math.min(w, h)])[1]));
     return { height, label: height >= 2160 ? '4K' : height ? height + 'p' : '' };
   }
   const minutesOf = f => Math.round((f.videoMediaMetadata?.durationMillis || 0) / 60000);
   const runtime = min => (min >= 60 ? `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ''}` : min ? min + ' min' : '');
 
   // [{ info, files }]: one entry per film or episode, its files from best to lowest quality.
+  const anyQuality = dir => plain(dir.replace(/_/g, ' ').replace(/\b(?:\d{3,4}p|4K|dual[ -]?audio|(?:eng(?:lish)?|multi)[ -]?sub(?:s|bed)?)\b/gi, ' '));
   function groupFilms(files, segsOf) {
     const groups = new Map();
     files.forEach((f, n) => {
-      const info = filmOf(f, segsOf(f));
+      const segs = segsOf(f);
+      const info = filmOf(f, segs);
+      const inDir = segs.map(n => (n.match(QUALITY) || [])[1]).filter(Boolean).pop();
+      if (inDir) folderQuality.set(f, +inDir);
       const key = info.same || 'n' + n;
       if (groups.has(key)) groups.get(key).files.push(f); else groups.set(key, { info, files: [f] });
     });
+    // "Show S3 1080p/" and "Show S3 720p/" may name the show differently, but hold the same episodes.
+    const twins = new Map();
+    for (const [key, g] of groups) {
+      if (!g.info.ep) continue;
+      const dirs = new Set(g.files.map(f => segsOf(f).join('/')));
+      const id = [anyQuality([...dirs][0]), g.info.dirSeason || g.info.season, g.info.ep].join('|');
+      const twin = twins.get(id);
+      if (!twin) twins.set(id, { g, dirs });
+      else if (![...dirs].some(d => twin.dirs.has(d))) { twin.g.files.push(...g.files); dirs.forEach(d => twin.dirs.add(d)); groups.delete(key); }
+    }
     for (const g of groups.values()) g.files.sort((a, b) => qualityOf(b).height - qualityOf(a).height || (+b.size || 0) - (+a.size || 0));
     return [...groups.values()];
   }

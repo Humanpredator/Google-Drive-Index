@@ -90,7 +90,7 @@ To update later, pull the new code and run `npm run deploy`. It keeps your setti
 
 The Worker's name is set in [`wrangler.toml`](wrangler.toml).
 
-**Which build is running?** The generator page, the first line of the generated code and your site's footer all show the version and a build number, such as `v3.3.0 (1a2b3c4)`. Matching numbers mean the same code. Settings don't affect the number.
+**Which build is running?** The generator page, the first line of the generated code and your site's footer all show the version and a build number, such as `v3.3.1 (1a2b3c4)`. Matching numbers mean the same code. Settings don't affect the number.
 
 ## Local development
 
@@ -165,7 +165,7 @@ Everything is in the config block at the top of `src/worker.js` (or `dist/worker
 
 The Worker reads the title, year, season and episode from the file or folder name and looks them up in [Cinemeta](https://v3-cinemeta.strem.io), a free catalogue that uses IMDb IDs. IMDb itself has no free public API.
 
-- **Good names give good matches:** `Inception (2010).mkv`, `Breaking.Bad.S01E02.mkv`, or folders like `Breaking Bad/Season 1`.
+- **Good names give good matches:** `Inception (2010).mkv`, `Breaking.Bad.S01E02.mkv`, or folders like `Breaking Bad/Season 1`. Names such as `Show S2 - 05`, `Show Ep 05`, `Show - 05 [1080p]` and `05. Title` also work for a series.
 - **Wrong or no match?** Open the video's **⋯** menu and choose **Wrong title?** or **Find film details**. That fixes it in your browser. To fix it for everyone, put the IMDb ID in the name: `Parasite {tt6751668}.mkv`.
 - **What is sent:** your Worker sends the title, year or IMDb ID to Cinemeta. Visitors' browsers load the pictures from `metahub.space` and trailers from YouTube, and trailers only when opened. Set `MOVIE_INFO` or `movie_info` to `false` to turn all of this off.
 
