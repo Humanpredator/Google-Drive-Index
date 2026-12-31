@@ -1,6 +1,6 @@
 {
   "name": "@googledrive/index",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "Google Drive Index - a serverless Google Drive directory listing on Cloudflare Workers",
   "private": true,
   "main": "dist/worker.js",

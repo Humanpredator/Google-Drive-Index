@@ -89,7 +89,7 @@ To update later, pull the new code and run `npm run deploy`. It keeps your setti
 
 The Worker's name is set in [`wrangler.toml`](wrangler.toml).
 
-**Which build is running?** The generator page, the first line of the generated code and your site's footer all show the version and a build number, such as `v3.2.0 (1a2b3c4)`. Matching numbers mean the same code. Settings don't affect the number.
+**Which build is running?** The generator page, the first line of the generated code and your site's footer all show the version and a build number, such as `v3.2.1 (1a2b3c4)`. Matching numbers mean the same code. Settings don't affect the number.
 
 ## Local development
 
@@ -167,6 +167,23 @@ The Worker reads the title, year, season and episode from the file or folder nam
 - **Good names give good matches:** `Inception (2010).mkv`, `Breaking.Bad.S01E02.mkv`, or folders like `Breaking Bad/Season 1`.
 - **Wrong or no match?** Open the video's **⋯** menu and choose **Wrong title?** or **Find film details**. That fixes it in your browser. To fix it for everyone, put the IMDb ID in the name: `Parasite {tt6751668}.mkv`.
 - **What is sent:** your Worker sends the title, year or IMDb ID to Cinemeta. Visitors' browsers load the pictures from `metahub.space` and trailers from YouTube, and trailers only when opened. Set `MOVIE_INFO` or `movie_info` to `false` to turn all of this off.
+
+### Open in another player
+
+**Open in** on a video or song lists the players for the visitor's device:
+
+| Device | Players |
+|---|---|
+| Windows | VLC, PotPlayer, mpv, any other player |
+| Mac | VLC, IINA, mpv, any other player |
+| Linux | VLC, mpv, any other player |
+| Android | VLC, MX Player, mpv, 1DM, or any app that plays the file |
+| iPhone, iPad | VLC, Infuse, nPlayer |
+
+- **VLC and "Other player" on a computer** download a small playlist file. Open it and the video plays from your site. VLC for Windows can't be opened by a link.
+- **mpv on a computer** needs [mpv-handler](https://github.com/akiirui/mpv-handler).
+- **Copy stream link** works with any player that has "Open network stream" or "Open URL".
+- These players don't have the visitor's login or page, so they can't open files when `disable_anonymous_download`, `direct_link_protection` or `protect_file_link` is on.
 
 ### Video quality
 

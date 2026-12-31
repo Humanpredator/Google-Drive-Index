@@ -190,14 +190,14 @@
   // ---------------------------------------------------------------------------
   // Toasts
   // ---------------------------------------------------------------------------
-  function toast(msg, type = 'ok') {
+  function toast(msg, type = 'ok', ms = 2600) {
     let box = $('#toasts');
     if (!box) { box = document.createElement('div'); box.id = 'toasts'; document.body.appendChild(box); }
     const t = document.createElement('div');
     t.className = 'toast ' + type;
     t.innerHTML = icon(type === 'error' ? 'alert' : 'check') + `<span>${esc(msg)}</span>`;
     box.appendChild(t);
-    setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 250); }, 2600);
+    setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 250); }, ms);
   }
 
   // ---------------------------------------------------------------------------
@@ -1218,17 +1218,63 @@ ${head}
     renderViewer(file, mySeq);
   }
 
-  const OPEN_IN = [
-    ['VLC', u => `vlc://${u}`], ['PotPlayer', u => `potplayer://${u}`], ['IINA', u => `iina://weblink?url=${encodeURIComponent(u)}`],
-    ['nPlayer', u => `nplayer-${u}`], ['MX Player', (u, n) => `intent:${u}#Intent;package=com.mxtech.videoplayer.ad;S.title=${encodeURIComponent(n)};end`],
-    ['MX Player Pro', (u, n) => `intent:${u}#Intent;package=com.mxtech.videoplayer.pro;S.title=${encodeURIComponent(n)};end`],
-    ['mpv (Android)', u => `intent://${u.replace(/^https?:\/\//, '')}#Intent;type=video/any;package=is.xyz.mpv;scheme=https;end;`],
-    ['mpv', u => `mpv://${btoa(u)}`],
-    ['1DM', (u, n) => `intent:${u}#Intent;component=idm.internet.download.manager/idm.internet.download.manager.Downloader;S.title=${encodeURIComponent(n)};end`],
-  ];
+  // "Open in": only the players that exist on this device.
+  // Browsers rewrite "vlc://https://…" to "vlc://https//…", so an address never goes straight after "://".
+  // VLC on a computer has no link of its own: it gets a small playlist file, which it opens by default.
+  const DEVICE = (ua => /android/i.test(ua) ? 'android' : /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1) ? 'ios' : /macintosh/i.test(ua) ? 'mac' : /windows/i.test(ua) ? 'windows' : 'linux')(navigator.userAgent);
+  function players(u, name, type) {
+    const q = encodeURIComponent(u), title = encodeURIComponent(name);
+    const intent = target => u.replace(/^(https?):\/\/(.*)$/, (_, scheme, rest) => `intent://${rest}#Intent;scheme=${scheme};${target}S.title=${title};end`);
+    const view = app => intent(`action=android.intent.action.VIEW;type=${type}/*;${app ? `package=${app};` : ''}`);
+    const vlc = { label: 'VLC', note: 'Playlist file', file: 'xspf' };
+    const mpv = { label: 'mpv', note: 'Needs mpv-handler', href: 'mpv-handler://play/' + btoa(u).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') };
+    const other = { label: 'Other player', note: 'Playlist file', file: 'm3u8' };
+    return {
+      android: [
+        { label: 'VLC', href: view('org.videolan.vlc') }, { label: 'MX Player', href: view('com.mxtech.videoplayer.ad') }, { label: 'MX Player Pro', href: view('com.mxtech.videoplayer.pro') },
+        { label: 'mpv', href: view('is.xyz.mpv') }, { label: '1DM', href: intent('component=idm.internet.download.manager/idm.internet.download.manager.Downloader;') }, { label: 'Other app', href: view('') },
+      ],
+      ios: [{ label: 'VLC', href: 'vlc-x-callback://x-callback-url/stream?url=' + q }, { label: 'Infuse', href: `infuse://x-callback-url/play?url=${q}&filename=${title}` }, { label: 'nPlayer', href: 'nplayer-' + u }],
+      mac: [vlc, { label: 'IINA', href: 'iina://weblink?url=' + q }, mpv, other],
+      windows: [vlc, { label: 'PotPlayer', href: 'potplayer:' + u }, mpv, other],
+      linux: [vlc, mpv, other],
+    }[DEVICE];
+  }
+  const openInMenu = (file, url, right) => `<div class="menu"><button class="btn" type="button" data-menu>${icon('external')}Open in${icon('down', 'sm')}</button>
+          <div class="menu-pop${right ? ' right' : ''}">${players(url, file.name, kindOf(file) === 'audio' ? 'audio' : 'video').map(p => {
+            const text = `<span>${esc(p.label)}</span>${p.note ? `<small>${esc(p.note)}</small>` : ''}`;
+            return p.file ? `<button class="menu-item" type="button" data-playlist="${p.file}" data-url="${esc(url)}" data-name="${esc(file.name)}">${text}</button>` : `<a class="menu-item" href="${esc(p.href)}" data-native data-app="${esc(p.label)}">${text}</a>`;
+          }).join('')}
+          <hr class="menu-sep"><button class="menu-item" type="button" data-stream="${esc(url)}"><span>Copy stream link</span></button></div></div>`;
 
-  const openInMenu = (file, url, right) => `<div class="menu"><button class="btn" data-menu>${icon('external')}Open in${icon('down', 'sm')}</button>
-          <div class="menu-pop${right ? ' right' : ''}">${OPEN_IN.map(([label, fn]) => `<a class="menu-item" href="${esc(fn(url, file.name))}" data-native>${esc(label)}</a>`).join('')}</div></div>`;
+  function savePlaylist(kind, url, name) {
+    const title = name.replace(/[\r\n]+/g, ' ');
+    const text = kind === 'xspf'
+      ? `<?xml version="1.0" encoding="UTF-8"?>\n<playlist version="1" xmlns="http://xspf.org/ns/0/"><trackList><track><location>${esc(url)}</location><title>${esc(title)}</title></track></trackList></playlist>\n`
+      : `#EXTM3U\n#EXTINF:-1,${title}\n${url}\n`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: kind === 'xspf' ? 'application/xspf+xml' : 'application/vnd.apple.mpegurl' }));
+    a.download = `${title.replace(/\.[^.]+$/, '')}.${kind}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast(`Open the downloaded file to play it${kind === 'xspf' ? ' in VLC' : ''}`, 'ok', 5000);
+  }
+  // A link to an app that isn't installed does nothing at all, so say so if the page never loses focus.
+  function checkOpened(app) {
+    const ac = new AbortController();
+    const opened = () => { clearTimeout(timer); ac.abort(); };
+    const timer = setTimeout(() => { ac.abort(); if (document.hasFocus()) toast(`Nothing opened? ${app} may not be installed here`, 'error', 5000); }, 2500);
+    window.addEventListener('blur', opened, { signal: ac.signal });
+    document.addEventListener('visibilitychange', opened, { signal: ac.signal });
+  }
+  document.addEventListener('click', e => {
+    const item = e.target.closest?.('[data-playlist], [data-app], [data-stream]');
+    if (!item) return;
+    const { playlist, url, name, app, stream } = item.dataset;
+    if (playlist) savePlaylist(playlist, url, name);
+    else if (stream) copyText(stream, 'Stream link copied');
+    else checkOpened(app);
+  });
   const detailUrl = () => location.pathname + (route.fallback ? `?id=${encodeURIComponent(route.id)}&a=view` : '?a=view');
 
   const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });

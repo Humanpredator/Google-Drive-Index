@@ -147,6 +147,8 @@ body.fixed-header .topbar { position: sticky; top: 0; }
 .menu.open .menu-pop { visibility: visible; opacity: 1; transform: none; pointer-events: auto; }
 .menu-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 0; border-radius: 8px; background: none; text-align: left; white-space: nowrap; cursor: pointer; }
 .menu-item .i { color: var(--muted); }
+.menu-item small { margin-left: auto; padding-left: 16px; color: var(--muted); font-size: 12px; }
+.menu-sep { margin: 6px 4px; border: 0; border-top: 1px solid var(--border); }
 .menu-item:hover { background: var(--surface-2); }
 .menu-item.active { background: var(--accent-soft); color: var(--accent-text); }
 
